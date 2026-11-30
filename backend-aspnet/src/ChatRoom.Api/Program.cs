@@ -1,6 +1,14 @@
+using System.Text;
+using System.Text.Json;
 using ChatRoom.Api.Data;
-using Microsoft.AspNetCore.Diagnostics;
+using ChatRoom.Api.Data.Entities;
+using ChatRoom.Api.Middleware;
+using ChatRoom.Api.Security;
+using ChatRoom.Api.Services;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.IdentityModel.Tokens;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -10,20 +18,54 @@ var builder = WebApplication.CreateBuilder(args);
 // register services here and they are injected via constructor parameters.
 // ---------------------------------------------------------------------------
 
-builder.Services.AddControllers();
+// snake_case JSON so the API matches what Django/DRF returned (e.g. date_joined).
+// This single policy replaces the need for per-field naming in every DTO.
+builder.Services.AddControllers()
+    .AddJsonOptions(o =>
+        o.JsonSerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower);
 
-// Swagger / OpenAPI so you can click-test every endpoint (Django had no equivalent).
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 
 // Register the DbContext. The connection string comes from configuration
 // (appsettings / user-secrets / environment) — never hardcoded here.
 var connectionString = builder.Configuration.GetConnectionString("Default");
-builder.Services.AddDbContext<AppDbContext>(options =>
-    options.UseNpgsql(connectionString)); // Npgsql = the PostgreSQL EF Core provider
+builder.Services.AddDbContext<AppDbContext>(options => options.UseNpgsql(connectionString));
+
+// JWT settings (Jwt section). SigningKey is a secret -> user-secrets / env.
+var jwt = builder.Configuration.GetSection("Jwt").Get<JwtOptions>() ?? new JwtOptions();
+if (string.IsNullOrWhiteSpace(jwt.SigningKey))
+{
+    throw new InvalidOperationException(
+        "Jwt:SigningKey is not configured. Set it via 'dotnet user-secrets set \"Jwt:SigningKey\" \"<32+ char secret>\"' " +
+        "or the environment variable Jwt__SigningKey.");
+}
+builder.Services.Configure<JwtOptions>(builder.Configuration.GetSection("Jwt"));
+
+// Authentication: JWT bearer (replaces SimpleJWT). [Authorize] then protects endpoints.
+builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+    .AddJwtBearer(options =>
+    {
+        options.TokenValidationParameters = new TokenValidationParameters
+        {
+            ValidateIssuer = true,
+            ValidIssuer = jwt.Issuer,
+            ValidateAudience = true,
+            ValidAudience = jwt.Audience,
+            ValidateIssuerSigningKey = true,
+            IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwt.SigningKey)),
+            ValidateLifetime = true,
+            ClockSkew = TimeSpan.FromSeconds(30),
+        };
+    });
+builder.Services.AddAuthorization();
+
+// App services.
+builder.Services.AddSingleton<IPasswordHasher<User>, DjangoPasswordHasher>(); // Django-compatible hashing
+builder.Services.AddScoped<ITokenService, TokenService>();
+builder.Services.AddScoped<IAuthService, AuthService>();
 
 // CORS: Django used CORS_ALLOW_ALL_ORIGINS = True. We mirror that here.
-// (The SPA calls the API from a different origin, so this is required.)
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("AllowFrontend", policy =>
@@ -33,32 +75,33 @@ builder.Services.AddCors(options =>
 var app = builder.Build();
 
 // ---------------------------------------------------------------------------
-// HTTP PIPELINE (middleware order matters — this is the ASP.NET equivalent of
-// Django's MIDDLEWARE list; order here is the order requests flow through).
+// HTTP PIPELINE (middleware order matters — the ASP.NET equivalent of Django's
+// MIDDLEWARE list; order here is the order requests flow through).
 // ---------------------------------------------------------------------------
 
-// Global exception handler: turns any unhandled exception into a consistent
-// JSON error instead of a stack trace / HTML page.
+// 500 handler (innermost safety net). Writes DRF-style { detail } JSON.
 app.UseExceptionHandler(errorApp =>
 {
     errorApp.Run(async context =>
     {
         context.Response.StatusCode = StatusCodes.Status500InternalServerError;
         context.Response.ContentType = "application/json";
-        // DRF-style error shape so the frontend's error handling keeps working.
         await context.Response.WriteAsJsonAsync(new { detail = "Internal server error" });
     });
 });
 
+// Maps our ValidationException -> 400 {field:[msg]} and UnauthorizedException -> 401 {detail}.
+app.UseMiddleware<ExceptionHandlingMiddleware>();
+
 if (app.Environment.IsDevelopment())
 {
-    app.UseSwagger();   // serves the OpenAPI document at /swagger/v1/swagger.json
-    app.UseSwaggerUI(); // serves the interactive UI at /swagger
+    app.UseSwagger();
+    app.UseSwaggerUI();
 }
 
 app.UseCors("AllowFrontend");
 
-app.UseAuthentication(); // added in Phase 2 (JWT bearer); harmless until then
+app.UseAuthentication(); // must come before UseAuthorization
 app.UseAuthorization();
 
 app.MapControllers();

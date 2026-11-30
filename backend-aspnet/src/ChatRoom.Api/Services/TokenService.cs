@@ -1,0 +1,144 @@
+using System.IdentityModel.Tokens.Jwt;
+using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
+using ChatRoom.Api.Data;
+using ChatRoom.Api.Data.Entities;
+using ChatRoom.Api.Dtos;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+using Microsoft.IdentityModel.Tokens;
+
+namespace ChatRoom.Api.Services;
+
+public interface ITokenService
+{
+    string CreateAccessToken(User user);
+    Task<TokenResponse> IssueRefreshAsync(User user, CancellationToken ct);
+    Task<TokenResponse> RotateAsync(string refreshToken, CancellationToken ct);
+    Task RevokeAsync(string refreshToken, CancellationToken ct);
+}
+
+// Issues JWT access tokens and manages refresh tokens (store/rotate/revoke).
+// Django's SimpleJWT was stateless; here refresh tokens are persisted (hashed)
+// so they can be revoked and rotation can be detected (see MIGRATION_PLAN §4.1).
+public class TokenService : ITokenService
+{
+    private readonly AppDbContext _db;
+    private readonly JwtOptions _jwt;
+
+    public TokenService(AppDbContext db, IOptions<JwtOptions> jwt)
+    {
+        _db = db;
+        _jwt = jwt.Value;
+    }
+
+    public string CreateAccessToken(User user)
+    {
+        var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_jwt.SigningKey));
+        var creds = new SigningCredentials(key, SecurityAlgorithms.HmacSha256);
+
+        // Claims mirror what SimpleJWT put in the token (user_id + username + jti).
+        var claims = new[]
+        {
+            new Claim(JwtRegisteredClaimNames.Sub, user.Id.ToString()),
+            new Claim(ClaimTypes.NameIdentifier, user.Id.ToString()),
+            new Claim(JwtRegisteredClaimNames.UniqueName, user.Username),
+            new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString()),
+        };
+
+        var token = new JwtSecurityToken(
+            issuer: _jwt.Issuer,
+            audience: _jwt.Audience,
+            claims: claims,
+            notBefore: DateTime.UtcNow,
+            expires: DateTime.UtcNow.AddMinutes(_jwt.AccessMinutes),
+            signingCredentials: creds);
+
+        return new JwtSecurityTokenHandler().WriteToken(token);
+    }
+
+    public async Task<TokenResponse> IssueRefreshAsync(User user, CancellationToken ct)
+    {
+        var (rawToken, entity) = CreateRefreshEntity(user, familyId: Guid.NewGuid());
+        _db.RefreshTokens.Add(entity);
+        await _db.SaveChangesAsync(ct);
+        return new TokenResponse { Access = CreateAccessToken(user), Refresh = rawToken };
+    }
+
+    public async Task<TokenResponse> RotateAsync(string refreshToken, CancellationToken ct)
+    {
+        var hash = HashToken(refreshToken);
+        var stored = await _db.RefreshTokens.FirstOrDefaultAsync(t => t.TokenHash == hash, ct);
+
+        if (stored is null)
+            throw new UnauthorizedException("Token is invalid or expired");
+
+        // Reuse of a token that was already rotated/revoked => token theft.
+        // Revoke the whole family (all tokens from the same login).
+        if (stored.RevokedAt != null)
+        {
+            await RevokeFamilyAsync(stored.FamilyId, ct);
+            throw new UnauthorizedException("Token is invalid or expired");
+        }
+
+        if (stored.ExpiresAt <= DateTime.UtcNow)
+            throw new UnauthorizedException("Token is invalid or expired");
+
+        var user = await _db.Users.FirstOrDefaultAsync(u => u.Id == stored.UserId, ct)
+            ?? throw new UnauthorizedException("Token is invalid or expired");
+
+        // Rotate: revoke the presented token, link it to its successor, issue a new
+        // refresh token in the SAME family.
+        var (rawNew, newEntity) = CreateRefreshEntity(user, stored.FamilyId);
+        newEntity.ReplacedByHash = null;
+        stored.RevokedAt = DateTime.UtcNow;
+        stored.ReplacedByHash = newEntity.TokenHash;
+
+        _db.RefreshTokens.Add(newEntity);
+        await _db.SaveChangesAsync(ct);
+
+        return new TokenResponse { Access = CreateAccessToken(user), Refresh = rawNew };
+    }
+
+    public async Task RevokeAsync(string refreshToken, CancellationToken ct)
+    {
+        var hash = HashToken(refreshToken);
+        var stored = await _db.RefreshTokens.FirstOrDefaultAsync(t => t.TokenHash == hash, ct);
+        if (stored is not null && stored.RevokedAt is null)
+        {
+            stored.RevokedAt = DateTime.UtcNow;
+            await _db.SaveChangesAsync(ct);
+        }
+    }
+
+    private (string raw, RefreshToken entity) CreateRefreshEntity(User user, Guid familyId)
+    {
+        // 32 random bytes, URL-safe base64. Only the SHA-256 hash is stored.
+        var raw = Base64UrlEncoder.Encode(RandomNumberGenerator.GetBytes(32));
+        var entity = new RefreshToken
+        {
+            UserId = user.Id,
+            TokenHash = HashToken(raw),
+            FamilyId = familyId,
+            ExpiresAt = DateTime.UtcNow.AddDays(_jwt.RefreshDays),
+            CreatedAt = DateTime.UtcNow,
+        };
+        return (raw, entity);
+    }
+
+    private async Task RevokeFamilyAsync(Guid familyId, CancellationToken ct)
+    {
+        var family = await _db.RefreshTokens.Where(t => t.FamilyId == familyId && t.RevokedAt == null).ToListAsync(ct);
+        foreach (var t in family)
+            t.RevokedAt = DateTime.UtcNow;
+        if (family.Count > 0)
+            await _db.SaveChangesAsync(ct);
+    }
+
+    private static string HashToken(string token)
+    {
+        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(token));
+        return Convert.ToHexString(bytes); // 64 hex chars
+    }
+}
