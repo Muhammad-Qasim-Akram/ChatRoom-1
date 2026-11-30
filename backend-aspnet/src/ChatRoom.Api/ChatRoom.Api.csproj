@@ -4,6 +4,8 @@
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <!-- Enables `dotnet user-secrets` for local secret storage (never committed). -->
+    <UserSecretsId>chatroom-api-local</UserSecretsId>
   </PropertyGroup>
 
   <ItemGroup>

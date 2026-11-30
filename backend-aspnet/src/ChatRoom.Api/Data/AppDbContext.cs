@@ -1,0 +1,30 @@
+using ChatRoom.Api.Data.Entities;
+using Microsoft.EntityFrameworkCore;
+
+namespace ChatRoom.Api.Data;
+
+// DbContext = EF Core's equivalent of Django's models + database connection.
+// Django defines models in models.py and the ORM manages the connection via
+// settings.DATABASES. Here the DbContext holds the model graph and the
+// connection string is injected by DI (registered in Program.cs).
+public class AppDbContext : DbContext
+{
+    public AppDbContext(DbContextOptions<AppDbContext> options) : base(options) { }
+
+    public DbSet<User> Users => Set<User>();
+    public DbSet<UserProfile> UserProfiles => Set<UserProfile>();
+    public DbSet<Room> Rooms => Set<Room>();
+    public DbSet<Message> Messages => Set<Message>();
+    public DbSet<MessageReaction> MessageReactions => Set<MessageReaction>();
+    public DbSet<Notification> Notifications => Set<Notification>();
+    public DbSet<RefreshToken> RefreshTokens => Set<RefreshToken>();
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        base.OnModelCreating(modelBuilder);
+
+        // Apply every IEntityTypeConfiguration in this assembly automatically.
+        // (Equivalent to Django reading each model's Meta/field definitions.)
+        modelBuilder.ApplyConfigurationsFromAssembly(typeof(AppDbContext).Assembly);
+    }
+}
