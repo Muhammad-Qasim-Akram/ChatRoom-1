@@ -2,6 +2,8 @@
 
 > Phase 0 deliverable. Audit only. No code has been written. The Django project under `backend/` is untouched and still runnable.
 > Target for the new backend: `backend-aspnet/` (to be created in Phase 1).
+>
+> **Decisions locked by the user (see §14):** Option A raw WebSocket (no frontend change) behind a swappable interface; no admin site; refresh-token revocation with rotation + family reuse detection; reuse the existing PostgreSQL DB with a baseline EF migration (local restored copy only, pg_dump first); target **.NET 10 LTS** (SDK 10.0.115/10.0.203 confirmed installed, ASP.NET Core 10 runtime present).
 
 ---
 
@@ -9,8 +11,8 @@
 
 | Item | Django today | Planned ASP.NET Core replacement |
 |---|---|---|
-| Web framework | Django 4.2.7 + DRF 3.14 | ASP.NET Core Web API (.NET 8 LTS) |
-| Realtime | Django Channels 4 + Daphne (ASGI) | SignalR (raw-WebSocket-compatible endpoint — see §12) |
+| Web framework | Django 4.2.7 + DRF 3.14 | ASP.NET Core Web API (**.NET 10 LTS**) |
+| Realtime | Django Channels 4 + Daphne (ASGI) | **Raw WebSocket endpoint** at the same URL, behind a swappable `IRoomConnectionManager` (SignalR-ready) |
 | DB | PostgreSQL via psycopg2 | PostgreSQL via Npgsql + EF Core 8 |
 | Auth | SimpleJWT 5.3 (access 60 min / refresh 7 days, rotation) | JWT bearer (Microsoft.AspNetCore.Authentication.JwtBearer) |
 | Password hashing | Django PBKDF2 (`pbkdf2_sha256`) | Custom `IPasswordHasher` that verifies Django hashes + rehashes |
@@ -95,6 +97,24 @@ The app has **no Celery, no management commands, no custom managers, no file/med
 ### 2.4 Other tables present (from built-in apps)
 `auth_user`, `auth_user_groups`, `auth_user_user_permissions`, `auth_group`, `auth_group_permissions`, `auth_permission`, `django_content_type`, `django_migrations`, `django_admin_log`, `django_session`.
 
+> **Do not touch the `django_*` tables** (migration bookkeeping, content types, sessions, admin log). The new backend only reads/writes the app tables + `auth_user` and the new `refresh_tokens` table.
+
+### 2.5 New table to add via EF migration — `refresh_tokens`
+The Django app has **no** refresh-token table (SimpleJWT is stateless). Per decision, the new backend adds one for revocation:
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | BigAutoField PK | |
+| `user_id` | FK → `auth_user.id` | `CASCADE` |
+| `token_hash` | varchar(64) | SHA-256 hex of the refresh token (never store raw) |
+| `family_id` | uuid | groups all rotations of one login (for family reuse detection) |
+| `expires_at` | datetime (UTC) | 7 days from issue |
+| `revoked_at` | datetime null | set on revoke/rotation |
+| `replaced_by_hash` | varchar(64) null | points to the rotated successor (audit) |
+| `created_at` | datetime | `auto_now_add` equivalent |
+
+This is the **only** new table created through EF migrations; everything else is baselined to the existing schema.
+
 > **Migration strategy (Phase 2):** scaffold EF Core entities and map them to these exact table/column names (`ToTable`, `HasColumnName`) so the existing schema and data are reused with **no data loss**. EF migrations will be generated as a *baseline* against the existing DB, not applied blindly.
 
 ---
@@ -160,11 +180,20 @@ On connect: set profile online, join group, broadcast `user_join`. On disconnect
 
 ## 4. Auth setup
 - **Scheme:** SimpleJWT (stateless JWT), `Authorization: Bearer <access>`.
-- **Access TTL:** 60 minutes. **Refresh TTL:** 7 days. `ROTATE_REFRESH_TOKENS = True` (refresh endpoint returns a new refresh; old one is not blacklisted because no blacklist app is installed).
+- **Access TTL:** 60 minutes. **Refresh TTL:** 7 days. Django uses `ROTATE_REFRESH_TOKENS = True` (stateless, **no** blacklist/revocation).
 - **Token claims:** `token_type`, `exp`, `iat`, `jti`, `user_id`.
 - **Password hasher:** Django default `PBKDF2PasswordHasher` → `pbkdf2_sha256$<iterations>$<salt>$<b64hash>`.
 - **WS auth:** token passed as query param (browsers can't set headers on WebSocket), verified by `AccessToken(token)`.
 - **Frontend token storage:** `localStorage` (`access_token`, `refresh_token`, `user`). Refresh flow is **not** wired in the SPA (no interceptor for 401/refresh); tokens are simply stored.
+
+### 4.1 Refresh-token revocation (ASP.NET only — new behavior per decision)
+SimpleJWT is stateless and does not revoke. The new backend **adds revocation** while keeping the exact same response shape (`{access, refresh}`):
+- A `refresh_tokens` table (§2.5) stores **hashed** refresh tokens (SHA-256), never raw.
+- **Rotate on every refresh:** each `/api/auth/refresh/` call revokes the presented token and issues a new access+refresh pair in the same `family_id`.
+- **Revoke on logout:** a new `POST /api/auth/logout/` (not in Django; additive, frontend does not call it yet) revokes the caller's refresh token(s). The existing endpoints/paths are unchanged.
+- **Family reuse detection:** if a token that was already rotated/revoked is presented again, the **whole family** is revoked (all tokens sharing `family_id`) — stolen-token containment.
+- Access tokens stay short-lived (60 min) and are not tracked server-side.
+- This is a **behavior difference** vs Django (Django never revokes) and will be listed in the final report. It does not change any existing request/response the SPA relies on.
 
 ---
 
@@ -239,16 +268,16 @@ Other notable settings: `ALLOWED_HOSTS=['*']`, `CORS_ALLOW_ALL_ORIGINS=True`, `T
 
 ---
 
-## 12. Realtime migration decision (needs your input in Phase 5, flagged now)
+## 12. Realtime migration decision (LOCKED: Option A)
 The frontend uses a **raw browser `WebSocket`** (`ChatPage.jsx:41`), not the SignalR JS client:
 ```
 new WebSocket(`${wsUrl}/ws/chat/${slug}/?token=${accessToken}`)
 ```
-Two options (full detail in Phase 5):
-- **A (recommended, zero frontend change):** expose a **raw WebSocket endpoint** at `/ws/chat/{slug}` that speaks the exact same JSON frames, backed by SignalR *internally* or a custom handler + Redis pub/sub. Keeps `ChatPage.jsx` untouched.
-- **B:** switch to SignalR client → requires editing `ChatPage.jsx` (connect, send, onmessage) and adding `@microsoft/signalr` to `package.json`.
-
-Recommendation: **Option A** to honor "as few frontend changes as possible."
+**Decision: Option A — raw WebSocket, zero frontend changes.**
+- Expose a raw WebSocket endpoint at the **exact same URL** `ws/chat/{room_slug}/?token=<access>` and the **exact same JSON frames** as the Django consumer (§3.4): `message`, `reaction`, `user_join`, `user_leave`.
+- Put all socket handling behind a swappable interface (e.g. `IRoomConnectionManager` / `IRoomGroupBroadcaster`) with a raw-WebSocket implementation now, so a SignalR (or Redis-backplane) implementation can replace it later **without touching controllers or the frontend**.
+- Group semantics mirror Django's `chat_<slug>` (one group per room). Scale-out via Redis pub/sub can be added behind the same interface.
+- **No files in `frontend/` need to change** for realtime.
 
 ---
 
@@ -265,31 +294,32 @@ Recommendation: **Option A** to honor "as few frontend changes as possible."
 | Django PBKDF2 hashes | Custom `IPasswordHasher<DjangoUser>` verifying `pbkdf2_sha256`, rehash on login |
 | Middleware | ASP.NET middleware (exception handler, CORS, auth) |
 | Signals (post_save profile) | Explicit service call in registration |
-| Channels consumer | SignalR Hub **or** raw WS handler (Option A) |
-| channels_redis | SignalR Redis backplane / Redis pub-sub |
+| Channels consumer | Raw WebSocket endpoint + `IRoomConnectionManager` (swappable, SignalR-ready) |
+| channels_redis | Redis pub/sub behind the connection manager (backplane-ready) |
 | cors-headers | CORS policy in `Program.cs` |
 | WhiteNoise static | `UseStaticFiles` (optional) |
-| Admin site | Not built; decision in §14 |
+| Admin site | **Not built** (decision §14.2) |
+| SimpleJWT refresh (stateless) | JWT + `refresh_tokens` table with rotation + family revocation (§4.1) |
 | python-decouple | .NET config + env vars + user secrets |
 
 ---
 
-## 14. Open questions / decisions needed before later phases
-1. **Admin site (§5/§14):** Django `/admin/` exists and is used for data management. It has **no clean ASP.NET equivalent**. Options: (a) skip entirely, (b) use a 3rd-party admin (e.g., Oqtane/Blazor admin) — heavy, (c) keep the Django admin running only as an internal tool against the same DB. **Recommendation: (c) keep Django admin as an ops-only tool, do not rebuild.** Not building anything now.
-2. **Realtime (§12):** confirm Option A (raw WS, no frontend change) vs Option B (SignalR client).
-3. **Refresh-token rotation without blacklist:** SimpleJWT rotates but does not blacklist. Confirm ASP.NET should mirror that (no revocation list) or add one.
-4. **DB reuse:** confirm the new backend should point at the **existing** PostgreSQL DB (reuse data) rather than a fresh DB.
-5. **.NET version:** confirm .NET 8 (LTS) is acceptable (vs newer).
+## 14. Locked decisions (from the user)
+1. **Realtime — Option A (raw WebSocket), locked.** Same URL, same frames, behind a swappable `IRoomConnectionManager` interface so SignalR can replace it later with no frontend change.
+2. **Admin — skip.** Do **not** build an admin site. For the final report, the Django admin exposed these models (list them if you ever want one): `UserProfile`, `Room`, `Message`, `MessageReaction`, `Notification`.
+3. **Refresh tokens — add revocation, locked.** New `refresh_tokens` table (§2.5) storing **hashed** tokens; rotate on every refresh; revoke on logout (additive `POST /api/auth/logout/`); revoke the **whole token family** if a used/rotated token is presented again. Access tokens stay short-lived. Token response shape unchanged (`{access, refresh}`).
+4. **Database — reuse existing PostgreSQL, locked.** Keep all data; keep existing table & column names; **never touch `django_*` tables**; use a **baseline EF Core migration** matching the current schema; only **new** tables (e.g. `refresh_tokens`) are added via migrations. Work only against a **local restored copy, never production**. **Before any migration is applied anywhere, I will tell you to take a `pg_dump` backup first.**
+5. **Target framework — .NET 10 LTS, locked.** Verified: SDK `10.0.115` and `10.0.203` installed; ASP.NET Core `10.0.7`/`10.0.15` runtimes present. `net10.0` is available.
 
 ---
 
 ## 15. Phase plan (high level)
-1. **Phase 0 (this doc)** — audit + plan. ✅ awaiting approval.
-2. Phase 1 — solution setup, `DbContext`, entities, connection, migrations (baseline).
-3. Phase 2 — auth & users incl. Django PBKDF2 compatibility + JWT.
+1. **Phase 0 (this doc)** — audit + plan + locked decisions. ✅ awaiting your "continue".
+2. Phase 1 — solution setup (`net10.0`), `DbContext`, entities mapped to existing names, connection string, **baseline EF migration** matching current schema. **I will stop and tell you to take a `pg_dump` backup before any migration is applied anywhere.**
+3. Phase 2 — auth & users incl. Django PBKDF2 compatibility, JWT access+refresh, `refresh_tokens` rotation/revocation/family reuse.
 4. Phase 3 — core endpoints app-by-app with DTOs + validation.
-5. Phase 4 — realtime (raw WS), background (none), email (none), storage (none), caching.
+5. Phase 4 — realtime raw WebSocket behind `IRoomConnectionManager` (same URL/frames). Background (none), email (none), storage (none), caching (optional).
 6. Phase 5 — xUnit unit + integration tests, response-by-response comparison vs Django.
-7. Phase 6 — minimal frontend adjustments, env/config, Dockerfile (Django had none — uses nixpacks/Procfile), final checklist.
+7. Phase 6 — minimal frontend adjustments (expected: none), env/config, Dockerfile (Django had none — uses nixpacks/Procfile), final checklist incl. list of models the Django admin exposed.
 
 Each phase ends with a summary + commit and waits for your "continue".
