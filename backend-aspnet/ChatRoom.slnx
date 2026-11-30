@@ -2,4 +2,7 @@
   <Folder Name="/src/">
     <Project Path="src/ChatRoom.Api/ChatRoom.Api.csproj" />
   </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/ChatRoom.Tests/ChatRoom.Tests.csproj" />
+  </Folder>
 </Solution>

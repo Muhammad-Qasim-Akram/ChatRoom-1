@@ -1,0 +1,77 @@
+using ChatRoom.Api.Data;
+using ChatRoom.Api.Data.Entities;
+using ChatRoom.Api.Realtime;
+using Microsoft.EntityFrameworkCore;
+using Xunit;
+
+namespace ChatRoom.Tests;
+
+public class RealtimeServiceTests
+{
+    private static async Task<(RealtimeService svc, AppDbContext db, User a, User b, Room room)> SeedAsync()
+    {
+        var (db, _) = await TestDb.NewAsync();
+
+        var a = new User { Username = "alice", Password = "x", DateJoined = DateTime.UtcNow };
+        var b = new User { Username = "bob", Password = "x", DateJoined = DateTime.UtcNow };
+        db.Users.AddRange(a, b);
+        await db.SaveChangesAsync();
+
+        db.UserProfiles.AddRange(
+            new UserProfile { UserId = a.Id, LastSeen = DateTime.UtcNow },
+            new UserProfile { UserId = b.Id, LastSeen = DateTime.UtcNow });
+
+        var room = new Room { Name = "General", Slug = "general", CreatedAt = DateTime.UtcNow };
+        room.Members.Add(a);
+        room.Members.Add(b);
+        db.Rooms.Add(room);
+        await db.SaveChangesAsync();
+
+        return (new RealtimeService(db), db, a, b, room);
+    }
+
+    [Fact]
+    public async Task SaveMessage_Persists_Message_And_Notifies_Other_Member_Only()
+    {
+        var (svc, db, a, b, room) = await SeedAsync();
+
+        var frame = await svc.SaveMessageAsync(a, room, "hello", CancellationToken.None);
+
+        Assert.NotNull(frame);
+        Assert.Contains("\"type\":\"message\"", frame);
+        Assert.Contains("hello", frame);
+
+        Assert.Equal(1, await db.Messages.CountAsync());
+        // bob (other member) gets a notification; alice (sender) does not.
+        Assert.Equal(1, await db.Notifications.CountAsync(n => n.RecipientId == b.Id));
+        Assert.Equal(0, await db.Notifications.CountAsync(n => n.RecipientId == a.Id));
+    }
+
+    [Fact]
+    public async Task ToggleReaction_Adds_Then_Removes()
+    {
+        var (svc, db, a, _, room) = await SeedAsync();
+        await svc.SaveMessageAsync(a, room, "x", CancellationToken.None);
+        var messageId = await db.Messages.Select(m => m.Id).FirstAsync();
+
+        var added = await svc.ToggleReactionAsync(a, room, messageId, "👍", CancellationToken.None);
+        Assert.Contains("\"action\":\"added\"", added);
+        Assert.Equal(1, await db.MessageReactions.CountAsync());
+
+        var removed = await svc.ToggleReactionAsync(a, room, messageId, "👍", CancellationToken.None);
+        Assert.Contains("\"action\":\"removed\"", removed);
+        Assert.Equal(0, await db.MessageReactions.CountAsync());
+    }
+
+    [Fact]
+    public async Task SetOnline_Updates_Profile()
+    {
+        var (svc, db, a, _, _) = await SeedAsync();
+
+        await svc.SetOnlineAsync(a, true, CancellationToken.None);
+        Assert.True(await db.UserProfiles.Where(p => p.UserId == a.Id).Select(p => p.IsOnline).FirstAsync());
+
+        await svc.SetOnlineAsync(a, false, CancellationToken.None);
+        Assert.False(await db.UserProfiles.Where(p => p.UserId == a.Id).Select(p => p.IsOnline).FirstAsync());
+    }
+}

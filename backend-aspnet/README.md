@@ -48,9 +48,18 @@ dotnet dotnet-ef database update   --project src/ChatRoom.Api --startup-project 
 > The design-time factory needs `ConnectionStrings:Default` set (see above). `migrations add`
 > does not connect to the DB; `database update` does.
 
+## Tests
+```powershell
+cd backend-aspnet
+dotnet test
+```
+xUnit unit tests (password hasher, slugify, token rotation, realtime) + integration tests
+(SQLite in-memory) for every auth/chat endpoint. See `TEST_COMPARISON.md` for the
+endpoint-by-endpoint Django vs ASP.NET comparison.
+
 ## Notes / differences from Django (so far)
 - Table & column names are identical to Django (`auth_user`, `chat_*`), so the schema is familiar.
 - New table `refresh_tokens` added for refresh-token rotation/revocation (Django had none).
 - The EF-generated join table `chat_room_members` uses EF default columns (`MembersId`, `RoomsId`);
   harmless because the DB is empty and Django does not read it.
-- `System.Security.Cryptography.Pkcs 9.0.0` (transitive) shows a NuGet advisory warning; not used by us.
+- `System.Security.Cryptography.Pkcs` / `SQLitePCLRaw` (transitive) show NuGet advisory warnings; not used by app code.

@@ -122,3 +122,6 @@ app.UseAuthorization();
 app.MapControllers();
 
 app.Run();
+
+// Exposed so integration tests (WebApplicationFactory<Program>) can boot the app.
+public partial class Program { }
