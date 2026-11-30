@@ -1,0 +1,177 @@
+using System.IdentityModel.Tokens.Jwt;
+using System.Net.WebSockets;
+using System.Security.Claims;
+using System.Text;
+using System.Text.Json;
+using ChatRoom.Api.Data;
+using ChatRoom.Api.Realtime;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+using Microsoft.IdentityModel.Tokens;
+using ChatRoom.Api.Services;
+
+namespace ChatRoom.Api.Middleware;
+
+// Raw WebSocket endpoint at the SAME path the Django Channels consumer used:
+//   ws/chat/{room_slug}/?token=<access>
+// It speaks the SAME JSON frames (message / reaction / user_join / user_leave).
+// All fan-out goes through IRoomConnectionManager, so this can be swapped for
+// SignalR later without touching the frontend.
+public class ChatWebSocketMiddleware
+{
+    private readonly RequestDelegate _next;
+    private readonly IRoomConnectionManager _manager;
+    private readonly JwtOptions _jwt;
+
+    public ChatWebSocketMiddleware(RequestDelegate next, IRoomConnectionManager manager, IOptions<JwtOptions> jwt)
+    {
+        _next = next;
+        _manager = manager;
+        _jwt = jwt.Value;
+    }
+
+    public async Task InvokeAsync(HttpContext context)
+    {
+        // Only handle websocket requests on /ws/chat/{slug}; everything else flows on.
+        if (!context.WebSockets.IsWebSocketRequest ||
+            !context.Request.Path.StartsWithSegments("/ws/chat"))
+        {
+            await _next(context);
+            return;
+        }
+
+        var slug = context.Request.Path.Value?
+            .Substring("/ws/chat".Length).Trim('/') ?? "";
+        var group = $"chat_{slug}";
+
+        // 1) Authenticate the access token from ?token= (browsers can't set WS headers).
+        var user = await AuthenticateAsync(context, slug);
+        if (user is null)
+        {
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            return;
+        }
+
+        // 2) Verify the room exists (Django closed the socket otherwise).
+        var db = context.RequestServices.GetRequiredService<AppDbContext>();
+        var room = await db.Rooms.AsNoTracking().FirstOrDefaultAsync(r => r.Slug == slug);
+        if (room is null)
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+
+        var socket = await context.WebSockets.AcceptWebSocketAsync();
+        var connection = new RoomConnection(socket);
+        await _manager.AddAsync(group, connection, CancellationToken.None);
+
+        var realtime = context.RequestServices.GetRequiredService<IRealtimeService>();
+        await realtime.SetOnlineAsync(user, true, CancellationToken.None);
+        await _manager.BroadcastAsync(group, JsonSerializer.Serialize(new { type = "user_join", username = user.Username }), CancellationToken.None);
+
+        try
+        {
+            await ReceiveLoop(socket, user, room, group, realtime);
+        }
+        finally
+        {
+            // Disconnect: set offline, broadcast user_leave, drop from group.
+            await realtime.SetOnlineAsync(user, false, CancellationToken.None);
+            await _manager.BroadcastAsync(group, JsonSerializer.Serialize(new { type = "user_leave", username = user.Username }), CancellationToken.None);
+            await _manager.RemoveAsync(group, connection, CancellationToken.None);
+            socket.Dispose();
+        }
+    }
+
+    private async Task ReceiveLoop(WebSocket socket, Data.Entities.User user, Data.Entities.Room room, string group, IRealtimeService realtime)
+    {
+        var buffer = new byte[8 * 1024];
+        while (socket.State == WebSocketState.Open)
+        {
+            string text;
+            using (var ms = new MemoryStream())
+            {
+                WebSocketReceiveResult result;
+                do
+                {
+                    result = await socket.ReceiveAsync(new ArraySegment<byte>(buffer), CancellationToken.None);
+                    if (result.MessageType == WebSocketMessageType.Close)
+                        return;
+                    ms.Write(buffer, 0, result.Count);
+                }
+                while (!result.EndOfMessage);
+
+                text = Encoding.UTF8.GetString(ms.ToArray());
+            }
+
+            JsonDocument doc;
+            try { doc = JsonDocument.Parse(text); }
+            catch (JsonException) { continue; } // Django ignored invalid JSON
+
+            using (doc)
+            {
+                var root = doc.RootElement;
+                var type = root.TryGetProperty("type", out var t) ? t.GetString() ?? "message" : "message";
+
+                if (type == "message")
+                {
+                    var content = root.TryGetProperty("message", out var m) ? m.GetString()?.Trim() ?? "" : "";
+                    if (content.Length == 0) continue;
+
+                    var frame = await realtime.SaveMessageAsync(user, room, content, CancellationToken.None);
+                    if (frame is not null) await _manager.BroadcastAsync(group, frame, CancellationToken.None);
+                }
+                else if (type == "reaction")
+                {
+                    var hasId = root.TryGetProperty("message_id", out var idEl);
+                    var hasEmoji = root.TryGetProperty("emoji", out var emojiEl);
+                    if (!hasId || !hasEmoji) continue;
+
+                    var messageId = idEl.GetInt64();
+                    var emoji = emojiEl.GetString() ?? "";
+                    if (emoji.Length == 0) continue;
+
+                    var frame = await realtime.ToggleReactionAsync(user, room, messageId, emoji, CancellationToken.None);
+                    if (frame is not null) await _manager.BroadcastAsync(group, frame, CancellationToken.None);
+                }
+                // unknown types are ignored (Django's consumer did the same)
+            }
+        }
+    }
+
+    private async Task<Data.Entities.User?> AuthenticateAsync(HttpContext context, string slug)
+    {
+        var token = context.Request.Query["token"].FirstOrDefault();
+        if (string.IsNullOrEmpty(token)) return null;
+
+        var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_jwt.SigningKey));
+        var handler = new JwtSecurityTokenHandler();
+        try
+        {
+            handler.ValidateToken(token, new TokenValidationParameters
+            {
+                ValidateIssuer = true,
+                ValidIssuer = _jwt.Issuer,
+                ValidateAudience = true,
+                ValidAudience = _jwt.Audience,
+                ValidateIssuerSigningKey = true,
+                IssuerSigningKey = key,
+                ValidateLifetime = true,
+                ClockSkew = TimeSpan.FromSeconds(30),
+            }, out _);
+        }
+        catch
+        {
+            return null; // invalid/expired token -> anonymous (Django closed the socket)
+        }
+
+        var principal = handler.ReadJwtToken(token);
+        var idClaim = principal.Claims.FirstOrDefault(c =>
+            c.Type == ClaimTypes.NameIdentifier || c.Type == JwtRegisteredClaimNames.Sub);
+        if (idClaim is null || !long.TryParse(idClaim.Value, out var userId)) return null;
+
+        var db = context.RequestServices.GetRequiredService<AppDbContext>();
+        return await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == userId);
+    }
+}

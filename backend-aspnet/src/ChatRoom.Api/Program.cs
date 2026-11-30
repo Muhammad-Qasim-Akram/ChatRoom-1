@@ -3,6 +3,7 @@ using System.Text.Json;
 using ChatRoom.Api.Data;
 using ChatRoom.Api.Data.Entities;
 using ChatRoom.Api.Middleware;
+using ChatRoom.Api.Realtime;
 using ChatRoom.Api.Security;
 using ChatRoom.Api.Services;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
@@ -72,6 +73,10 @@ builder.Services.AddScoped<IReactionsService, ReactionsService>();
 builder.Services.AddScoped<INotificationsService, NotificationsService>();
 builder.Services.AddScoped<IProfileService, ProfileService>();
 
+// Realtime: swappable connection manager (raw WebSocket now, SignalR later) + per-request service.
+builder.Services.AddSingleton<IRoomConnectionManager, WebSocketRoomConnectionManager>();
+builder.Services.AddScoped<IRealtimeService, RealtimeService>();
+
 // CORS: Django used CORS_ALLOW_ALL_ORIGINS = True. We mirror that here.
 builder.Services.AddCors(options =>
 {
@@ -107,6 +112,9 @@ if (app.Environment.IsDevelopment())
 }
 
 app.UseCors("AllowFrontend");
+
+app.UseWebSockets();                       // enable raw WebSocket support (Django Channels equivalent)
+app.UseMiddleware<ChatWebSocketMiddleware>(); // handles ws/chat/{slug}/?token=...
 
 app.UseAuthentication(); // must come before UseAuthorization
 app.UseAuthorization();
