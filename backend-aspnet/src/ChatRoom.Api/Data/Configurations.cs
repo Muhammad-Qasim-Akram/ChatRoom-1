@@ -1,0 +1,188 @@
+using ChatRoom.Api.Data.Entities;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Metadata.Builders;
+
+namespace ChatRoom.Api.Data.Configurations;
+
+// ---------------------------------------------------------------------------
+// Fluent API configuration.
+// In Django, model field definitions (max_length, unique, indexes, on_delete)
+// live in models.py. In EF Core the equivalent is these IEntityTypeConfiguration
+// classes. We map every table/column to the exact Django name so the schema is
+// 1:1 with the old backend.
+// ---------------------------------------------------------------------------
+
+public class UserConfiguration : IEntityTypeConfiguration<User>
+{
+    public void Configure(EntityTypeBuilder<User> b)
+    {
+        b.ToTable("auth_user");                 // Django's built-in user table
+        b.HasKey(u => u.Id);
+        b.Property(u => u.Id).HasColumnName("id").ValueGeneratedOnAdd();
+        b.Property(u => u.Password).HasColumnName("password").HasMaxLength(128);
+        b.Property(u => u.LastLogin).HasColumnName("last_login");
+        b.Property(u => u.IsSuperuser).HasColumnName("is_superuser");
+        b.Property(u => u.Username).HasColumnName("username").HasMaxLength(150);
+        b.Property(u => u.FirstName).HasColumnName("first_name").HasMaxLength(150);
+        b.Property(u => u.LastName).HasColumnName("last_name").HasMaxLength(150);
+        b.Property(u => u.Email).HasColumnName("email").HasMaxLength(254);
+        b.Property(u => u.IsStaff).HasColumnName("is_staff");
+        b.Property(u => u.IsActive).HasColumnName("is_active");
+        b.Property(u => u.DateJoined).HasColumnName("date_joined");
+
+        b.HasIndex(u => u.Username).IsUnique();  // Django unique username
+    }
+}
+
+public class UserProfileConfiguration : IEntityTypeConfiguration<UserProfile>
+{
+    public void Configure(EntityTypeBuilder<UserProfile> b)
+    {
+        b.ToTable("chat_userprofile");
+        b.HasKey(p => p.Id);
+        b.Property(p => p.Id).HasColumnName("id").ValueGeneratedOnAdd();
+        b.Property(p => p.UserId).HasColumnName("user_id");
+        b.Property(p => p.Bio).HasColumnName("bio").HasMaxLength(200);
+        b.Property(p => p.AvatarUrl).HasColumnName("avatar_url").HasMaxLength(200);
+        b.Property(p => p.IsOnline).HasColumnName("is_online");
+        b.Property(p => p.LastSeen).HasColumnName("last_seen");
+
+        // One-to-one: UserProfile.User <-> User.Profile (Django OneToOneField).
+        b.HasOne(p => p.User)
+            .WithOne(u => u.Profile)
+            .HasForeignKey<UserProfile>(p => p.UserId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        b.HasIndex(p => p.UserId).IsUnique();    // OneToOne => unique FK
+    }
+}
+
+public class RoomConfiguration : IEntityTypeConfiguration<Room>
+{
+    public void Configure(EntityTypeBuilder<Room> b)
+    {
+        b.ToTable("chat_room");
+        b.HasKey(r => r.Id);
+        b.Property(r => r.Id).HasColumnName("id").ValueGeneratedOnAdd();
+        b.Property(r => r.Name).HasColumnName("name").HasMaxLength(100);
+        b.Property(r => r.Slug).HasColumnName("slug").HasMaxLength(50);
+        b.Property(r => r.CreatedAt).HasColumnName("created_at");
+
+        b.HasIndex(r => r.Name).IsUnique();      // Django unique name
+        b.HasIndex(r => r.Slug).IsUnique();      // Django unique slug
+
+        // Many-to-many Room <-> User via Django's join table "chat_room_members".
+        b.HasMany(r => r.Members)
+            .WithMany(u => u.Rooms)
+            .UsingEntity(join => join.ToTable("chat_room_members"));
+    }
+}
+
+public class MessageConfiguration : IEntityTypeConfiguration<Message>
+{
+    public void Configure(EntityTypeBuilder<Message> b)
+    {
+        b.ToTable("chat_message");
+        b.HasKey(m => m.Id);
+        b.Property(m => m.Id).HasColumnName("id").ValueGeneratedOnAdd();
+        b.Property(m => m.RoomId).HasColumnName("room_id");
+        b.Property(m => m.SenderId).HasColumnName("sender_id");
+        b.Property(m => m.Content).HasColumnName("content");   // Django TextField -> unbounded text
+        b.Property(m => m.Timestamp).HasColumnName("timestamp");
+
+        b.HasOne(m => m.Room)
+            .WithMany(r => r.Messages)
+            .HasForeignKey(m => m.RoomId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        b.HasOne(m => m.Sender)
+            .WithMany(u => u.Messages)
+            .HasForeignKey(m => m.SenderId)
+            .OnDelete(DeleteBehavior.Cascade);
+    }
+}
+
+public class MessageReactionConfiguration : IEntityTypeConfiguration<MessageReaction>
+{
+    public void Configure(EntityTypeBuilder<MessageReaction> b)
+    {
+        b.ToTable("chat_messagereaction");
+        b.HasKey(r => r.Id);
+        b.Property(r => r.Id).HasColumnName("id").ValueGeneratedOnAdd();
+        b.Property(r => r.MessageId).HasColumnName("message_id");
+        b.Property(r => r.UserId).HasColumnName("user_id");
+        b.Property(r => r.Emoji).HasColumnName("emoji").HasMaxLength(10);
+        b.Property(r => r.CreatedAt).HasColumnName("created_at");
+
+        b.HasOne(r => r.Message)
+            .WithMany(m => m.Reactions)
+            .HasForeignKey(r => r.MessageId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        b.HasOne(r => r.User)
+            .WithMany(u => u.Reactions)
+            .HasForeignKey(r => r.UserId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        // Django unique_together = (message, user, emoji)
+        b.HasIndex(r => new { r.MessageId, r.UserId, r.Emoji }).IsUnique();
+    }
+}
+
+public class NotificationConfiguration : IEntityTypeConfiguration<Notification>
+{
+    public void Configure(EntityTypeBuilder<Notification> b)
+    {
+        b.ToTable("chat_notification");
+        b.HasKey(n => n.Id);
+        b.Property(n => n.Id).HasColumnName("id").ValueGeneratedOnAdd();
+        b.Property(n => n.RecipientId).HasColumnName("recipient_id");
+        b.Property(n => n.SenderId).HasColumnName("sender_id");
+        b.Property(n => n.NotifType).HasColumnName("notif_type").HasMaxLength(20);
+        b.Property(n => n.Preview).HasColumnName("preview").HasMaxLength(200);
+        b.Property(n => n.RoomId).HasColumnName("room_id");
+        b.Property(n => n.IsRead).HasColumnName("is_read");
+        b.Property(n => n.CreatedAt).HasColumnName("created_at");
+
+        b.HasOne(n => n.Recipient)
+            .WithMany(u => u.Notifications)
+            .HasForeignKey(n => n.RecipientId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        b.HasOne(n => n.Sender)
+            .WithMany(u => u.SentNotifications)
+            .HasForeignKey(n => n.SenderId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        // Django sets room as nullable (null=True, blank=True).
+        b.HasOne(n => n.Room)
+            .WithMany(r => r.Notifications)
+            .HasForeignKey(n => n.RoomId)
+            .OnDelete(DeleteBehavior.Cascade);
+    }
+}
+
+public class RefreshTokenConfiguration : IEntityTypeConfiguration<RefreshToken>
+{
+    public void Configure(EntityTypeBuilder<RefreshToken> b)
+    {
+        b.ToTable("refresh_tokens");             // NEW table (not in Django)
+        b.HasKey(t => t.Id);
+        b.Property(t => t.Id).HasColumnName("id").ValueGeneratedOnAdd();
+        b.Property(t => t.UserId).HasColumnName("user_id");
+        b.Property(t => t.TokenHash).HasColumnName("token_hash").HasMaxLength(64);
+        b.Property(t => t.FamilyId).HasColumnName("family_id");
+        b.Property(t => t.ExpiresAt).HasColumnName("expires_at");
+        b.Property(t => t.RevokedAt).HasColumnName("revoked_at");
+        b.Property(t => t.ReplacedByHash).HasColumnName("replaced_by_hash").HasMaxLength(64);
+        b.Property(t => t.CreatedAt).HasColumnName("created_at");
+
+        b.HasOne(t => t.User)
+            .WithMany(u => u.RefreshTokens)
+            .HasForeignKey(t => t.UserId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        b.HasIndex(t => t.TokenHash).IsUnique(); // fast lookup + no duplicates
+        b.HasIndex(t => t.FamilyId);             // family revocation lookups
+    }
+}
