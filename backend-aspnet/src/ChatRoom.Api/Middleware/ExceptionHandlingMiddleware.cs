@@ -31,6 +31,13 @@ public class ExceptionHandlingMiddleware
             context.Response.ContentType = "application/json";
             await context.Response.WriteAsJsonAsync(new { detail = ex.Message });
         }
+        catch (ApiErrorException ex)
+        {
+            // Django view-style: { "error": "..." } with the view's status code.
+            context.Response.StatusCode = ex.StatusCode;
+            context.Response.ContentType = "application/json";
+            await context.Response.WriteAsJsonAsync(new { error = ex.Error });
+        }
         // Anything else bubbles to UseExceptionHandler (500) registered in Program.cs.
     }
 }

@@ -1,0 +1,83 @@
+using System.ComponentModel.DataAnnotations;
+
+namespace ChatRoom.Api.Dtos;
+
+// Response DTOs mirror the DRF serializers exactly (snake_case via global policy).
+// Field names match chat/serializers.py so the frontend sees identical JSON.
+
+public class RoomDto
+{
+    public long Id { get; set; }
+    public string Name { get; set; } = "";
+    public string Slug { get; set; } = "";
+    public DateTime CreatedAt { get; set; }
+    public int MessageCount { get; set; }   // "message_count"
+    public int MembersCount { get; set; }   // "members_count"
+}
+
+public class RoomDetailDto : RoomDto
+{
+    public List<MessageDto> RecentMessages { get; set; } = new(); // "recent_messages" (last 50, ascending)
+}
+
+public class MessageDto
+{
+    public long Id { get; set; }
+    public long Room { get; set; }            // room id (FK)
+    public long Sender { get; set; }          // sender id (FK)
+    public string SenderUsername { get; set; } = "";
+    public string Content { get; set; } = "";
+    public DateTime Timestamp { get; set; }
+    public List<MessageReactionDto> Reactions { get; set; } = new();
+}
+
+public class MessageReactionDto
+{
+    public long Id { get; set; }
+    public long Message { get; set; }         // message id (FK)
+    public long User { get; set; }            // user id (FK)
+    public string Username { get; set; } = "";
+    public string Emoji { get; set; } = "";
+    public DateTime CreatedAt { get; set; }
+}
+
+public class NotificationDto
+{
+    public long Id { get; set; }
+    public string SenderUsername { get; set; } = "";
+    public string NotifType { get; set; } = "";   // "notif_type"
+    public string Preview { get; set; } = "";
+    public string? RoomSlug { get; set; }         // "room_slug" (nullable)
+    public bool IsRead { get; set; }              // "is_read"
+    public DateTime CreatedAt { get; set; }
+}
+
+public class UserProfileDto
+{
+    public string Username { get; set; } = "";
+    public string Email { get; set; } = "";
+    public string Bio { get; set; } = "";
+    public string AvatarUrl { get; set; } = "";   // "avatar_url"
+    public bool IsOnline { get; set; }            // "is_online"
+    public DateTime LastSeen { get; set; }        // "last_seen"
+}
+
+// ---- request DTOs ----
+
+public class CreateRoomRequest
+{
+    [Required]
+    public string Name { get; set; } = "";
+}
+
+public class ReactRequest
+{
+    // emoji is validated in the service to return Django's exact 400 message.
+    public string? Emoji { get; set; }
+}
+
+public class UpdateProfileRequest
+{
+    public string? Bio { get; set; }
+    public string? AvatarUrl { get; set; }        // "avatar_url"
+}
