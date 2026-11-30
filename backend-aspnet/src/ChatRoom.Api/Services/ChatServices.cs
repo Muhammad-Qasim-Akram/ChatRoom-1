@@ -87,7 +87,10 @@ public class RoomsService : IRoomsService
             Slug = room.Slug,
             CreatedAt = room.CreatedAt,
             MessageCount = await _db.Messages.CountAsync(m => m.RoomId == room.Id, ct),
-            MembersCount = await _db.RoomMembersCountAsync(room.Id, ct),
+            MembersCount = await _db.Rooms.AsNoTracking()
+                .Where(r => r.Id == room.Id)
+                .Select(r => r.Members.Count)
+                .FirstAsync(ct),
             RecentMessages = recent,
         };
     }
@@ -101,7 +104,9 @@ public class RoomsService : IRoomsService
             ?? throw new UnauthorizedException("User not found");
 
         // members.add(...) is idempotent in Django (M2M set add).
-        if (!await _db.RoomMembersAnyAsync(room.Id, userId, ct))
+        var alreadyMember = await _db.Rooms.AsNoTracking()
+            .AnyAsync(r => r.Id == room.Id && r.Members.Any(u => u.Id == userId), ct);
+        if (!alreadyMember)
         {
             room.Members.Add(user);
             await _db.SaveChangesAsync(ct);
@@ -283,4 +288,47 @@ public class ProfileService : IProfileService
         IsOnline = p.IsOnline,
         LastSeen = p.LastSeen,
     };
+}
+
+// Shared projection that reproduces Django's message-history logic:
+//   order by -timestamp, filter id < before, take N, then reverse to ascending.
+// Used by both the room-detail view (last 50) and the messages endpoint (last 30).
+internal static class MessageQueries
+{
+    public static async Task<List<MessageDto>> ProjectAsync(
+        IQueryable<Message> query, int take, long? beforeId, CancellationToken ct)
+    {
+        var q = query.AsNoTracking();
+        if (beforeId is not null)
+            q = q.Where(m => m.Id < beforeId);
+
+        var list = await q
+            .OrderByDescending(m => m.Timestamp)
+            .Take(take)
+            .Select(m => new MessageDto
+            {
+                Id = m.Id,
+                Room = m.RoomId,
+                Sender = m.SenderId,
+                SenderUsername = m.Sender.Username,
+                Content = m.Content,
+                Timestamp = m.Timestamp,
+                Reactions = m.Reactions
+                    .OrderBy(r => r.CreatedAt)
+                    .Select(r => new MessageReactionDto
+                    {
+                        Id = r.Id,
+                        Message = r.MessageId,
+                        User = r.UserId,
+                        Username = r.User.Username,
+                        Emoji = r.Emoji,
+                        CreatedAt = r.CreatedAt,
+                    })
+                    .ToList(),
+            })
+            .ToListAsync(ct);
+
+        list.Reverse(); // ascending, oldest -> newest (matches reversed(list(queryset)))
+        return list;
+    }
 }

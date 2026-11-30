@@ -65,6 +65,13 @@ builder.Services.AddSingleton<IPasswordHasher<User>, DjangoPasswordHasher>(); //
 builder.Services.AddScoped<ITokenService, TokenService>();
 builder.Services.AddScoped<IAuthService, AuthService>();
 
+// Chat services (rooms, messages, reactions, notifications, profile).
+builder.Services.AddScoped<IRoomsService, RoomsService>();
+builder.Services.AddScoped<IMessagesService, MessagesService>();
+builder.Services.AddScoped<IReactionsService, ReactionsService>();
+builder.Services.AddScoped<INotificationsService, NotificationsService>();
+builder.Services.AddScoped<IProfileService, ProfileService>();
+
 // CORS: Django used CORS_ALLOW_ALL_ORIGINS = True. We mirror that here.
 builder.Services.AddCors(options =>
 {
