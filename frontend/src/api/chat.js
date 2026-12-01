@@ -4,8 +4,16 @@ export const getRooms = () => {
   return api.get('/chat/rooms/');
 };
 
-export const createRoom = (name) => {
-  return api.post('/chat/rooms/', { name });
+export const createRoom = (name, type, members = []) => {
+  return api.post('/chat/rooms/', { name, type, members });
+};
+
+export const addMembers = (slug, members) => {
+  return api.post(`/chat/rooms/${slug}/members/`, { members });
+};
+
+export const searchUsers = (q) => {
+  return api.get('/chat/users/search', { params: { q } });
 };
 
 export const getRoom = (slug) => {
