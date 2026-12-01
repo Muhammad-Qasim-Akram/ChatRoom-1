@@ -6,6 +6,7 @@ using ChatRoom.Api.Middleware;
 using ChatRoom.Api.Realtime;
 using ChatRoom.Api.Security;
 using ChatRoom.Api.Services;
+using ChatRoom.Api.Storage;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
@@ -77,6 +78,24 @@ builder.Services.AddScoped<IProfileService, ProfileService>();
 // Realtime: swappable connection manager (raw WebSocket now, SignalR later) + per-request service.
 builder.Services.AddSingleton<IRoomConnectionManager, WebSocketRoomConnectionManager>();
 builder.Services.AddScoped<IRealtimeService, RealtimeService>();
+
+// File storage (S3-compatible: R2 / S3 / MinIO). Secrets come from user-secrets / env.
+// In Testing we swap IFileStorage for a fake (see CustomWebApplicationFactory), so we do
+// not require real storage config there.
+builder.Services.Configure<StorageOptions>(builder.Configuration.GetSection("Storage"));
+if (!builder.Environment.IsEnvironment("Testing"))
+{
+    var storage = builder.Configuration.GetSection("Storage").Get<StorageOptions>() ?? new StorageOptions();
+    if (string.IsNullOrWhiteSpace(storage.ServiceUrl) ||
+        string.IsNullOrWhiteSpace(storage.AccessKey) ||
+        string.IsNullOrWhiteSpace(storage.SecretKey))
+    {
+        throw new InvalidOperationException(
+            "Storage is not configured. Set Storage:ServiceUrl, Storage:AccessKey, Storage:SecretKey " +
+            "(user-secrets or env Storage__ServiceUrl etc.). See docker-compose.yml for local MinIO.");
+    }
+}
+builder.Services.AddSingleton<IFileStorage, S3FileStorage>();
 
 // CORS: Django used CORS_ALLOW_ALL_ORIGINS = True. We mirror that here.
 builder.Services.AddCors(options =>

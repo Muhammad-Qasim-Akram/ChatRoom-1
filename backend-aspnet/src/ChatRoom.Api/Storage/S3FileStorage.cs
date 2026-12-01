@@ -1,0 +1,154 @@
+using Amazon;
+using Amazon.S3;
+using Amazon.S3.Model;
+using Microsoft.Extensions.Options;
+
+namespace ChatRoom.Api.Storage;
+
+// S3-compatible implementation (AWS S3 / Cloudflare R2 / MinIO).
+// The browser talks to storage directly via presigned URLs; the API only mints them.
+public class S3FileStorage : IFileStorage
+{
+    private readonly IAmazonS3 _s3;
+    private readonly StorageOptions _opt;
+    private readonly SemaphoreSlim _bucketLock = new(1, 1);
+    private bool _bucketEnsured;
+
+    public S3FileStorage(IOptions<StorageOptions> options)
+    {
+        _opt = options.Value;
+
+        // Path-style addressing is required by MinIO (bucket in the path, not the host).
+        var config = new AmazonS3Config
+        {
+            ServiceURL = _opt.ServiceUrl,
+            ForcePathStyle = true,
+            RegionEndpoint = RegionEndpoint.GetBySystemName(_opt.Region),
+        };
+
+        _s3 = new AmazonS3Client(_opt.AccessKey, _opt.SecretKey, config);
+    }
+
+    // Create the bucket on first use so local dev (fresh MinIO) just works.
+    private async Task EnsureBucketAsync(CancellationToken ct)
+    {
+        if (_bucketEnsured) return;
+        await _bucketLock.WaitAsync(ct);
+        try
+        {
+            if (_bucketEnsured) return;
+            try { await _s3.GetBucketLocationAsync(new GetBucketLocationRequest { BucketName = _opt.Bucket }, ct); }
+            catch (AmazonS3Exception e) when (e.ErrorCode == "NoSuchBucket")
+            {
+                await _s3.PutBucketAsync(new PutBucketRequest { BucketName = _opt.Bucket, UseClientRegion = true }, ct);
+            }
+            _bucketEnsured = true;
+        }
+        finally { _bucketLock.Release(); }
+    }
+
+    public async Task<InitiatedUpload> InitiateAsync(string key, string contentType, int partCount, CancellationToken ct)
+    {
+        await EnsureBucketAsync(ct);
+
+        var create = await _s3.CreateMultipartUploadAsync(new CreateMultipartUploadRequest
+        {
+            BucketName = _opt.Bucket,
+            Key = key,
+            ContentType = contentType,
+        }, ct);
+
+        var urls = new List<PresignedPartUrl>(partCount);
+        for (var i = 1; i <= partCount; i++)
+        {
+            // Presign an UploadPart request: the partNumber + uploadId go in the query string.
+            var req = new GetPreSignedUrlRequest
+            {
+                BucketName = _opt.Bucket,
+                Key = key,
+                Verb = HttpVerb.PUT,
+                Expires = DateTime.UtcNow.AddHours(24),
+                QueryExtras = $"partNumber={i}&uploadId={create.UploadId}",
+            };
+            urls.Add(new PresignedPartUrl(i, _s3.GetPreSignedURL(req)));
+        }
+
+        return new InitiatedUpload(create.UploadId, urls);
+    }
+
+    public async Task<IReadOnlyList<CompletedPart>> ListPartsAsync(string key, string uploadId, CancellationToken ct)
+    {
+        await EnsureBucketAsync(ct);
+        var resp = await _s3.ListPartsAsync(new ListPartsRequest
+        {
+            BucketName = _opt.Bucket,
+            Key = key,
+            UploadId = uploadId,
+        }, ct);
+
+        return resp.Parts
+            .OrderBy(p => p.PartNumber)
+            .Select(p => new CompletedPart(p.PartNumber, p.ETag))
+            .ToList();
+    }
+
+    public async Task CompleteAsync(string key, string uploadId, IReadOnlyList<CompletedPart> parts, CancellationToken ct)
+    {
+        await EnsureBucketAsync(ct);
+        await _s3.CompleteMultipartUploadAsync(new CompleteMultipartUploadRequest
+        {
+            BucketName = _opt.Bucket,
+            Key = key,
+            UploadId = uploadId,
+            PartETags = parts.Select(p => new PartETag(p.PartNumber, p.ETag)).ToList(),
+        }, ct);
+    }
+
+    public async Task AbortAsync(string key, string uploadId, CancellationToken ct)
+    {
+        await EnsureBucketAsync(ct);
+        await _s3.AbortMultipartUploadAsync(new AbortMultipartUploadRequest
+        {
+            BucketName = _opt.Bucket,
+            Key = key,
+            UploadId = uploadId,
+        }, ct);
+    }
+
+    public async Task<PresignedDownload> PresignDownloadAsync(string key, string downloadName, CancellationToken ct)
+    {
+        await EnsureBucketAsync(ct);
+
+        // Force a download (not inline render) and a generic binary content type.
+        // NOTE: a presigned URL cannot emit X-Content-Type-Options: nosniff (S3 does not
+        // return arbitrary headers); attachment + octet-stream is the practical equivalent.
+        var safeName = downloadName.Replace("\"", "_");
+        var req = new GetPreSignedUrlRequest
+        {
+            BucketName = _opt.Bucket,
+            Key = key,
+            Verb = HttpVerb.GET,
+            Expires = DateTime.UtcNow.AddSeconds(_opt.DownloadTtlSeconds),
+            ResponseHeaderOverrides = new ResponseHeaderOverrides
+            {
+                ContentDisposition = $"attachment; filename=\"{safeName}\"",
+                ContentType = "application/octet-stream",
+            },
+        };
+
+        return new PresignedDownload(_s3.GetPreSignedURL(req), _opt.DownloadTtlSeconds);
+    }
+
+    public async Task DeleteAsync(string key, CancellationToken ct)
+    {
+        await EnsureBucketAsync(ct);
+        await _s3.DeleteObjectAsync(new DeleteObjectRequest { BucketName = _opt.Bucket, Key = key }, ct);
+    }
+
+    public async Task<StorageObjectRef> OpenReadAsync(string key, CancellationToken ct)
+    {
+        await EnsureBucketAsync(ct);
+        var resp = await _s3.GetObjectAsync(new GetObjectRequest { BucketName = _opt.Bucket, Key = key }, ct);
+        return new StorageObjectRef(resp.ResponseStream, resp.ContentLength);
+    }
+}

@@ -1,0 +1,29 @@
+namespace ChatRoom.Api.Storage;
+
+// Strongly-typed config for file storage. Values come from user-secrets / env
+// (section "Storage"), never from code. Example env vars:
+//   Storage__ServiceUrl=http://localhost:9000
+//   Storage__AccessKey=minioadmin
+//   Storage__SecretKey=minioadmin
+//   Storage__Bucket=chatroom
+public class StorageOptions
+{
+    public string ServiceUrl { get; set; } = "";
+    public string AccessKey { get; set; } = "";
+    public string SecretKey { get; set; } = "";
+    public string Bucket { get; set; } = "chatroom";
+    public string Region { get; set; } = "us-east-1";
+
+    public int PartSizeBytes { get; set; } = 8 * 1024 * 1024; // 8 MB per part
+    public int DownloadTtlSeconds { get; set; } = 300;         // presigned download lives 5 min
+
+    public Limits Limits { get; set; } = new();
+
+    public class Limits
+    {
+        public long MaxFileSize { get; set; } = 100L * 1024 * 1024;   // 100 MB
+        public int MaxFilesPerMessage { get; set; } = 10;
+        public long PerUserQuota { get; set; } = 2L * 1024 * 1024 * 1024; // 2 GB
+        public int InitRatePerMinute { get; set; } = 30;               // /init rate limit
+    }
+}
