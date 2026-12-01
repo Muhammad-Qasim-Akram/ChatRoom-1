@@ -435,6 +435,10 @@ namespace ChatRoom.Api.Migrations
                         .HasColumnType("character varying(255)")
                         .HasColumnName("storage_key");
 
+                    b.Property<DateTime?>("ZeroSince")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("zero_since");
+
                     b.HasKey("Id");
 
                     b.HasIndex("Sha256", "Size")

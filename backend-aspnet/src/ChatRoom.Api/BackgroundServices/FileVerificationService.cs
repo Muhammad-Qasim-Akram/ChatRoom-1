@@ -110,20 +110,25 @@ public class FileVerificationService : BackgroundService
 
             // Mismatch: reject, delete the object, and notify the room(s) that attachments failed.
             file.Status = StoredFileStatus.Rejected;
+            file.RefCount = 0; // rejected files are not referenced anymore
             try { await storage.DeleteAsync(file.StorageKey, ct); } catch { /* best effort */ }
 
             var attachments = await db.MessageAttachments
-                .Include(a => a.Message)
+                .Include(a => a.Message).ThenInclude(m => m.Room)
                 .Where(a => a.FileId == file.Id)
                 .ToListAsync(ct);
+            var groups = attachments.Select(a => $"chat_{a.Message.Room.Slug}").Distinct().ToList();
+            var attachmentIds = attachments.Select(a => a.Id).ToList();
             db.MessageAttachments.RemoveRange(attachments);
             await db.SaveChangesAsync(ct);
 
-            foreach (var att in attachments)
+            foreach (var id in attachmentIds)
             {
-                var group = $"chat_{att.Message.Room.Slug}";
-                var frame = JsonSerializer.Serialize(new { type = "attachment_removed", attachment_id = att.Id });
-                try { await manager.BroadcastAsync(group, frame, ct); } catch { /* best effort */ }
+                var frame = JsonSerializer.Serialize(new { type = "attachment_removed", attachment_id = id });
+                foreach (var group in groups)
+                {
+                    try { await manager.BroadcastAsync(group, frame, ct); } catch { /* best effort */ }
+                }
             }
         }
     }
