@@ -21,6 +21,8 @@ namespace ChatRoom.Api.Migrations
                     user_id = table.Column<long>(type: "bigint", nullable: false),
                     room_id = table.Column<long>(type: "bigint", nullable: false),
                     storage_key = table.Column<string>(type: "character varying(255)", maxLength: 255, nullable: false),
+                    storage_upload_id = table.Column<string>(type: "character varying(255)", maxLength: 255, nullable: true),
+                    original_name = table.Column<string>(type: "character varying(255)", maxLength: 255, nullable: false),
                     sha256 = table.Column<string>(type: "character varying(64)", maxLength: 64, nullable: true),
                     size = table.Column<long>(type: "bigint", nullable: false),
                     detected_mime = table.Column<string>(type: "character varying(100)", maxLength: 100, nullable: false),

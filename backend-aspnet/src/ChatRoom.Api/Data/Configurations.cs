@@ -269,6 +269,8 @@ public class FileUploadConfiguration : IEntityTypeConfiguration<FileUpload>
         b.Property(u => u.UserId).HasColumnName("user_id");
         b.Property(u => u.RoomId).HasColumnName("room_id");
         b.Property(u => u.StorageKey).HasColumnName("storage_key").HasMaxLength(255);
+        b.Property(u => u.StorageUploadId).HasColumnName("storage_upload_id").HasMaxLength(255);
+        b.Property(u => u.OriginalName).HasColumnName("original_name").HasMaxLength(255);
         b.Property(u => u.Sha256).HasColumnName("sha256").HasMaxLength(64);
         b.Property(u => u.Size).HasColumnName("size");
         b.Property(u => u.DetectedMime).HasColumnName("detected_mime").HasMaxLength(100);

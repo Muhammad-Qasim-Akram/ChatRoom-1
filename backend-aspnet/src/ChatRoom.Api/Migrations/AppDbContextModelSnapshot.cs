@@ -45,6 +45,12 @@ namespace ChatRoom.Api.Migrations
                         .HasColumnType("bigint")
                         .HasColumnName("file_id");
 
+                    b.Property<string>("OriginalName")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)")
+                        .HasColumnName("original_name");
+
                     b.Property<long>("RoomId")
                         .HasColumnType("bigint")
                         .HasColumnName("room_id");
@@ -71,6 +77,11 @@ namespace ChatRoom.Api.Migrations
                         .HasMaxLength(255)
                         .HasColumnType("character varying(255)")
                         .HasColumnName("storage_key");
+
+                    b.Property<string>("StorageUploadId")
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)")
+                        .HasColumnName("storage_upload_id");
 
                     b.Property<long>("UserId")
                         .HasColumnType("bigint")

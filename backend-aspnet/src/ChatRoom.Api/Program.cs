@@ -96,6 +96,7 @@ if (!builder.Environment.IsEnvironment("Testing"))
     }
 }
 builder.Services.AddSingleton<IFileStorage, S3FileStorage>();
+builder.Services.AddScoped<IFileService, FilesService>();
 
 // CORS: Django used CORS_ALLOW_ALL_ORIGINS = True. We mirror that here.
 builder.Services.AddCors(options =>

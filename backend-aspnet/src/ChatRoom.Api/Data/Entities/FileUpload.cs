@@ -9,6 +9,8 @@ public class FileUpload
     public long UserId { get; set; }             // "user_id" (uploader; used for ownership checks)
     public long RoomId { get; set; }             // "room_id" (the room the file is destined for)
     public string StorageKey { get; set; } = ""; // "storage_key" (object key)
+    public string? StorageUploadId { get; set; } // "storage_upload_id" (S3 multipart upload id)
+    public string OriginalName { get; set; } = ""; // "original_name" (for blocklist + download name)
     public string? Sha256 { get; set; }          // "sha256" (null until Phase 2 hashing)
     public long Size { get; set; }               // "size" (bytes)
     public string DetectedMime { get; set; } = ""; // "detected_mime"
