@@ -101,7 +101,7 @@ public class RealtimeService : IRealtimeService
             await _db.SaveChangesAsync(ct); // get att.Id for the frame
 
             await _db.Database.ExecuteSqlRawAsync(
-                "UPDATE stored_files SET ref_count = ref_count + 1 WHERE id = {0}",
+                "UPDATE stored_files SET ref_count = ref_count + 1, zero_since = NULL WHERE id = {0}",
                 new object[] { file.Id }, ct);
 
             attachmentDtos.Add(new Dtos.AttachmentDto

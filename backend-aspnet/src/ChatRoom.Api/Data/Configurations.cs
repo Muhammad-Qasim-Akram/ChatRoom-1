@@ -212,6 +212,7 @@ public class StoredFileConfiguration : IEntityTypeConfiguration<StoredFile>
         b.Property(f => f.StorageKey).HasColumnName("storage_key").HasMaxLength(255);
         b.Property(f => f.Status).HasColumnName("status").HasMaxLength(20).HasDefaultValue("pending");
         b.Property(f => f.RefCount).HasColumnName("ref_count").HasDefaultValue(0);
+        b.Property(f => f.ZeroSince).HasColumnName("zero_since");
         b.Property(f => f.CreatedAt).HasColumnName("created_at");
 
         // Only ONE verified file per (sha256, size): the partial index ignores pending/rejected

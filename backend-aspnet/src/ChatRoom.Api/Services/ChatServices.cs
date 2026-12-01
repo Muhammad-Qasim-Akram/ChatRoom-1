@@ -312,14 +312,21 @@ public class MessagesService : IMessagesService
                 var locked = await _db.StoredFiles
                     .FromSqlRaw("SELECT * FROM stored_files WHERE id = {0} FOR UPDATE")
                     .FirstOrDefaultAsync(ct);
-                if (locked is not null) locked.RefCount = Math.Max(0, locked.RefCount - 1);
+                if (locked is not null)
+                {
+                    locked.RefCount = Math.Max(0, locked.RefCount - 1);
+                    // ref_count hit 0 -> start the deletion timer; otherwise clear it.
+                    locked.ZeroSince = locked.RefCount == 0 ? DateTime.UtcNow : null;
+                }
             }
             else
             {
-                // SQLite (tests) has no FOR UPDATE; the conditional UPDATE floors at 0.
+                // SQLite (tests) has no FOR UPDATE; the conditional UPDATE floors at 0 and
+                // maintains zero_since (set when it reaches 0, cleared when above 0).
                 await _db.Database.ExecuteSqlRawAsync(
-                    "UPDATE stored_files SET ref_count = MAX(ref_count - 1, 0) WHERE id = {0}",
-                    new object[] { att.FileId }, ct);
+                    "UPDATE stored_files SET ref_count = MAX(ref_count - 1, 0), " +
+                    "zero_since = CASE WHEN MAX(ref_count - 1, 0) = 0 THEN {1} ELSE NULL END WHERE id = {0}",
+                    new object[] { att.FileId, DateTime.UtcNow }, ct);
             }
         }
 

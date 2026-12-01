@@ -75,6 +75,12 @@ public class FilesService : IFileService
                 f => f.Status == StoredFileStatus.Verified && f.Sha256 == sha && f.Size == req.Size, ct);
             if (existing is not null)
             {
+                // A dedup hit on a file awaiting deletion must clear zero_since and succeed,
+                // so the cleanup job won't delete it during the pending window.
+                await _db.Database.ExecuteSqlRawAsync(
+                    "UPDATE stored_files SET zero_since = NULL WHERE id = {0}",
+                    new object[] { existing.Id }, ct);
+
                 var dedupUpload = new FileUpload
                 {
                     UserId = userId,
@@ -173,6 +179,7 @@ public class FilesService : IFileService
             StorageKey = upload.StorageKey,
             Status = StoredFileStatus.Pending,
             RefCount = 0,
+            ZeroSince = DateTime.UtcNow, // ref_count starts at 0; deletion timer starts now
             CreatedAt = DateTime.UtcNow,
         };
         _db.StoredFiles.Add(stored);

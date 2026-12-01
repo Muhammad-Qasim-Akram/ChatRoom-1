@@ -5,9 +5,8 @@ using Microsoft.EntityFrameworkCore;
 
 namespace ChatRoom.Api.BackgroundServices;
 
-// Deletes abandoned uploads and never-sent files after 24 hours (Phase 1 requirement).
-// Runs on a timer; each pass uses its own DI scope (a BackgroundService is a singleton,
-// but AppDbContext is scoped, so we must create a scope per iteration).
+// Deletes abandoned uploads and never-sent files after 24 hours.
+// A BackgroundService is a singleton but AppDbContext is scoped, so each pass uses a scope.
 public class UploadCleanupService : BackgroundService
 {
     private static readonly TimeSpan Interval = TimeSpan.FromMinutes(5);
@@ -24,7 +23,6 @@ public class UploadCleanupService : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        // Wait a bit before the first pass so startup isn't slowed down.
         try { await Task.Delay(TimeSpan.FromMinutes(1), stoppingToken); }
         catch (OperationCanceledException) { return; }
 
@@ -46,6 +44,7 @@ public class UploadCleanupService : BackgroundService
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var storage = scope.ServiceProvider.GetRequiredService<IFileStorage>();
         var cutoff = DateTime.UtcNow - AgeLimit;
+        var isNpgsql = db.Database.IsNpgsql();
 
         // 1) Unfinished multipart uploads: abort them and mark the row aborted.
         var staleUploads = await db.FileUploads
@@ -60,20 +59,45 @@ public class UploadCleanupService : BackgroundService
             }
             catch (Exception ex) { _logger.LogWarning(ex, "Abort failed for upload {Id}", u.Id); }
             u.Status = FileUploadStatus.Aborted;
+
+            // A dedup upload that was abandoned must re-arm the deletion timer for its file
+            // (a dedup hit clears zero_since; if the send never happens, restart the 24h clock).
+            if (u.FileId is not null)
+            {
+                var sf = await db.StoredFiles.FirstOrDefaultAsync(x => x.Id == u.FileId, ct);
+                if (sf is not null && sf.RefCount == 0 && sf.ZeroSince is null)
+                    sf.ZeroSince = DateTime.UtcNow;
+            }
         }
 
-        // 2) Stored files that were uploaded but never attached to a message (ref_count 0).
-        //    Thumbnails (referenced via thumbnail_file_id) are excluded so they live as
-        //    long as their parent attachment does.
+        // 2) Stored files whose ref_count has been 0 for > 24h. Thumbnails (referenced via
+        //    thumbnail_file_id) are excluded so they live as long as their parent attachment.
         var orphans = await db.StoredFiles
-            .Where(f => f.RefCount == 0 && f.Status != StoredFileStatus.Rejected && f.CreatedAt < cutoff
+            .Where(f => f.RefCount == 0 && f.ZeroSince != null && f.ZeroSince < cutoff
+                        && f.Status != StoredFileStatus.Rejected
                         && !db.MessageAttachments.Any(a => a.ThumbnailFileId == f.Id))
             .ToListAsync(ct);
+
         foreach (var f in orphans)
         {
-            try { await storage.DeleteAsync(f.StorageKey, ct); }
-            catch (Exception ex) { _logger.LogWarning(ex, "Delete failed for file {Id}", f.Id); }
-            db.StoredFiles.Remove(f);
+            // Per-file transaction + row lock: re-check the conditions under the lock so a
+            // concurrent dedup hit (which clears zero_since / bumps ref_count) can't be lost.
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
+
+            StoredFile? locked = isNpgsql
+                ? await db.StoredFiles.FromSqlRaw("SELECT * FROM stored_files WHERE id = {0} FOR UPDATE").FirstOrDefaultAsync(ct)
+                : await db.StoredFiles.FirstOrDefaultAsync(x => x.Id == f.Id, ct);
+
+            if (locked is not null && locked.RefCount == 0 && locked.ZeroSince is not null && locked.ZeroSince < cutoff)
+            {
+                // Delete the storage object FIRST, then the row.
+                try { await storage.DeleteAsync(locked.StorageKey, ct); }
+                catch (Exception ex) { _logger.LogWarning(ex, "Delete failed for file {Id}", locked.Id); }
+                db.StoredFiles.Remove(locked);
+                await db.SaveChangesAsync(ct);
+            }
+
+            await tx.CommitAsync(ct);
         }
 
         await db.SaveChangesAsync(ct);

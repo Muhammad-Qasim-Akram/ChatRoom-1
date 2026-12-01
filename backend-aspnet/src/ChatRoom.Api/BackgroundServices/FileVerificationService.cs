@@ -88,6 +88,7 @@ public class FileVerificationService : BackgroundService
                         StorageKey = thumb.StorageKey,
                         Status = StoredFileStatus.Verified,
                         RefCount = 0,
+                        ZeroSince = DateTime.UtcNow,
                         CreatedAt = DateTime.UtcNow,
                     };
                     db.StoredFiles.Add(thumbStored);

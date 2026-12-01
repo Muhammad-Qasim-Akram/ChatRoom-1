@@ -12,6 +12,7 @@ public class StoredFile
     public string StorageKey { get; set; } = ""; // "storage_key" (object key in the bucket)
     public string Status { get; set; } = "pending"; // "status": pending | verified | rejected
     public int RefCount { get; set; }            // "ref_count" (attachments pointing here)
+    public DateTime? ZeroSince { get; set; }     // "zero_since" (when ref_count last hit 0; null while >0)
     public DateTime CreatedAt { get; set; }      // "created_at"
 
     public ICollection<MessageAttachment> Attachments { get; set; } = new List<MessageAttachment>();
