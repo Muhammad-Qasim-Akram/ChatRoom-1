@@ -196,3 +196,98 @@ public class RefreshTokenConfiguration : IEntityTypeConfiguration<RefreshToken>
         b.HasIndex(t => t.FamilyId);             // family revocation lookups
     }
 }
+
+// ---- file sharing (new tables, not in Django) ----
+
+public class StoredFileConfiguration : IEntityTypeConfiguration<StoredFile>
+{
+    public void Configure(EntityTypeBuilder<StoredFile> b)
+    {
+        b.ToTable("stored_files");
+        b.HasKey(f => f.Id);
+        b.Property(f => f.Id).HasColumnName("id").ValueGeneratedOnAdd();
+        b.Property(f => f.Sha256).HasColumnName("sha256").HasMaxLength(64);
+        b.Property(f => f.Size).HasColumnName("size");
+        b.Property(f => f.DetectedMime).HasColumnName("detected_mime").HasMaxLength(100);
+        b.Property(f => f.StorageKey).HasColumnName("storage_key").HasMaxLength(255);
+        b.Property(f => f.Status).HasColumnName("status").HasMaxLength(20).HasDefaultValue("pending");
+        b.Property(f => f.RefCount).HasColumnName("ref_count").HasDefaultValue(0);
+        b.Property(f => f.CreatedAt).HasColumnName("created_at");
+
+        // Only ONE verified file per (sha256, size): the partial index ignores pending/rejected
+        // rows, so many unverified rows may share a hash but only one verified row can exist.
+        b.HasIndex(f => new { f.Sha256, f.Size })
+            .IsUnique()
+            .HasFilter("status = 'verified'")
+            .HasDatabaseName("IX_stored_files_sha256_size_verified");
+    }
+}
+
+public class MessageAttachmentConfiguration : IEntityTypeConfiguration<MessageAttachment>
+{
+    public void Configure(EntityTypeBuilder<MessageAttachment> b)
+    {
+        b.ToTable("message_attachments");
+        b.HasKey(a => a.Id);
+        b.Property(a => a.Id).HasColumnName("id").ValueGeneratedOnAdd();
+        b.Property(a => a.MessageId).HasColumnName("message_id");
+        b.Property(a => a.FileId).HasColumnName("file_id");
+        b.Property(a => a.OriginalName).HasColumnName("original_name").HasMaxLength(255);
+        b.Property(a => a.Kind).HasColumnName("kind").HasMaxLength(10).HasDefaultValue("file");
+        b.Property(a => a.Width).HasColumnName("width");
+        b.Property(a => a.Height).HasColumnName("height");
+        b.Property(a => a.ThumbnailFileId).HasColumnName("thumbnail_file_id");
+
+        // Cascade only from the message; a stored file is removed by ref_count, not by cascade
+        // (Restrict) so deleting one attachment can't wipe a file another message still uses.
+        b.HasOne(a => a.Message)
+            .WithMany()
+            .HasForeignKey(a => a.MessageId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        b.HasOne(a => a.File)
+            .WithMany(f => f.Attachments)
+            .HasForeignKey(a => a.FileId)
+            .OnDelete(DeleteBehavior.Restrict);
+
+        b.HasOne(a => a.ThumbnailFile)
+            .WithMany()
+            .HasForeignKey(a => a.ThumbnailFileId)
+            .OnDelete(DeleteBehavior.Restrict);
+
+        b.HasIndex(a => a.MessageId);
+    }
+}
+
+public class FileUploadConfiguration : IEntityTypeConfiguration<FileUpload>
+{
+    public void Configure(EntityTypeBuilder<FileUpload> b)
+    {
+        b.ToTable("file_uploads");
+        b.HasKey(u => u.Id);
+        b.Property(u => u.Id).HasColumnName("id").ValueGeneratedOnAdd();
+        b.Property(u => u.UserId).HasColumnName("user_id");
+        b.Property(u => u.RoomId).HasColumnName("room_id");
+        b.Property(u => u.StorageKey).HasColumnName("storage_key").HasMaxLength(255);
+        b.Property(u => u.Sha256).HasColumnName("sha256").HasMaxLength(64);
+        b.Property(u => u.Size).HasColumnName("size");
+        b.Property(u => u.DetectedMime).HasColumnName("detected_mime").HasMaxLength(100);
+        b.Property(u => u.Status).HasColumnName("status").HasMaxLength(20).HasDefaultValue("pending");
+        b.Property(u => u.FileId).HasColumnName("file_id");
+        b.Property(u => u.CreatedAt).HasColumnName("created_at");
+
+        b.HasOne(u => u.User)
+            .WithMany()
+            .HasForeignKey(u => u.UserId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        b.HasOne(u => u.Room)
+            .WithMany()
+            .HasForeignKey(u => u.RoomId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        // Cleanup scans by age; per-user quota sums by user.
+        b.HasIndex(u => new { u.UserId, u.Status });
+        b.HasIndex(u => u.CreatedAt);
+    }
+}
