@@ -37,6 +37,14 @@ public class FilesController : ControllerBase
         return Ok(new { message = "aborted" });
     }
 
+    // Phase 2: prove possession of the claimed ranges to unlock a dedup hit.
+    [HttpPost("{id:long}/possession")]
+    public async Task<IActionResult> Possession(long id, [FromBody] PossessionRequest req, CancellationToken ct)
+    {
+        await _files.PossessionAsync(UserId(User), id, req, ct);
+        return Ok(new { message = "verified" });
+    }
+
     [HttpGet("{id:long}/download")]
     public async Task<ActionResult<DownloadResponse>> Download(long id, CancellationToken ct)
         => Ok(await _files.DownloadAsync(UserId(User), id, ct));

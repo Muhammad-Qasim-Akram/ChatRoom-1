@@ -35,6 +35,30 @@ public class InitFileResponse
     public long UploadId { get; set; }
     public int PartSize { get; set; }
     public List<PresignedPartDto> Parts { get; set; } = new();
+
+    // Phase 2 dedup: when a verified file with the same hash+size exists, no upload is
+    // needed. The client must prove possession of the claimed ranges before sending.
+    public bool Dedup { get; set; }
+    public long? FileId { get; set; }
+    public List<RangeDto> Ranges { get; set; } = new();
+}
+
+public class RangeDto
+{
+    public long Offset { get; set; }
+    public int Length { get; set; }
+}
+
+public class PossessionRequest
+{
+    public List<ProofDto> Proofs { get; set; } = new();
+}
+
+public class ProofDto
+{
+    public long Offset { get; set; }
+    public int Length { get; set; }
+    public string Sha256 { get; set; } = "";
 }
 
 public class PartsResponse

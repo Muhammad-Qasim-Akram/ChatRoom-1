@@ -5,6 +5,7 @@ using ChatRoom.Api.Files;
 using ChatRoom.Api.Storage;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+using System.Security.Cryptography;
 
 namespace ChatRoom.Api.Services;
 
@@ -15,6 +16,7 @@ public interface IFileService
     Task<CompleteFileResponse> CompleteAsync(long userId, long uploadId, CompleteFileRequest req, CancellationToken ct);
     Task AbortAsync(long userId, long uploadId, CancellationToken ct);
     Task<DownloadResponse> DownloadAsync(long userId, long attachmentId, CancellationToken ct);
+    Task PossessionAsync(long userId, long uploadId, PossessionRequest req, CancellationToken ct);
 }
 
 // All membership checks go through IRoomAccessService (condition 5) — never re-implemented here.
@@ -60,6 +62,44 @@ public class FilesService : IFileService
             throw new ApiErrorException(StatusCodes.Status400BadRequest, "storage quota exceeded");
 
         var partSize = _opt.PartSizeBytes;
+
+        // Phase 2 dedup: if the client supplied a hash (and the file is large enough to
+        // hash) and a VERIFIED file with the same hash+size already exists, don't upload —
+        // create a pending upload that the client must unlock via the possession check.
+        var sha = req.Sha256?.Trim().ToLowerInvariant();
+        var canHash = !string.IsNullOrEmpty(sha) && sha.Length == 64 && req.Size >= _opt.Limits.MinHashSkipBytes;
+        if (canHash)
+        {
+            var existing = await _db.StoredFiles.AsNoTracking().FirstOrDefaultAsync(
+                f => f.Status == StoredFileStatus.Verified && f.Sha256 == sha && f.Size == req.Size, ct);
+            if (existing is not null)
+            {
+                var dedupUpload = new FileUpload
+                {
+                    UserId = userId,
+                    RoomId = req.RoomId,
+                    StorageKey = existing.StorageKey,
+                    Sha256 = sha,
+                    OriginalName = req.Name ?? "",
+                    Size = req.Size,
+                    DetectedMime = existing.DetectedMime,
+                    Status = FileUploadStatus.Pending, // stays pending until possession is proven
+                    FileId = existing.Id,
+                    CreatedAt = DateTime.UtcNow,
+                };
+                _db.FileUploads.Add(dedupUpload);
+                await _db.SaveChangesAsync(ct);
+
+                return new InitFileResponse
+                {
+                    UploadId = dedupUpload.Id,
+                    Dedup = true,
+                    FileId = existing.Id,
+                    Ranges = BuildPossessionRanges(req.Size),
+                };
+            }
+        }
+
         var partCount = (int)Math.Max(1, (req.Size + partSize - 1) / partSize);
         var key = Guid.NewGuid().ToString("N"); // opaque object key; never exposed to clients
 
@@ -69,6 +109,7 @@ public class FilesService : IFileService
             RoomId = req.RoomId,
             StorageKey = key,
             OriginalName = req.Name ?? "",
+            Sha256 = sha, // claimed hash (verified asynchronously after upload)
             Size = req.Size,
             DetectedMime = req.Mime ?? "",
             Status = FileUploadStatus.Pending,
@@ -171,6 +212,43 @@ public class FilesService : IFileService
         // Pending OR verified files are downloadable by members (condition 4).
         var dl = await _storage.PresignDownloadAsync(att.File.StorageKey, att.OriginalName, ct);
         return new DownloadResponse { Url = dl.Url, ExpiresIn = dl.ExpiresInSeconds };
+    }
+
+    // Proves the client actually has the bytes behind a dedup hit before it can be used.
+    public async Task PossessionAsync(long userId, long uploadId, PossessionRequest req, CancellationToken ct)
+    {
+        var upload = await _db.FileUploads.FirstOrDefaultAsync(
+            u => u.Id == uploadId && u.UserId == userId && u.Status == FileUploadStatus.Pending && u.FileId != null, ct)
+            ?? throw new ApiErrorException(StatusCodes.Status404NotFound, "upload not found");
+
+        var file = await _db.StoredFiles.FirstOrDefaultAsync(f => f.Id == upload.FileId, ct)
+            ?? throw new ApiErrorException(StatusCodes.Status404NotFound, "file not found");
+
+        foreach (var p in req.Proofs)
+        {
+            var bytes = await _storage.ReadRangeAsync(file.StorageKey, p.Offset, p.Length, ct);
+            var hex = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+            if (!string.Equals(hex, p.Sha256?.Trim().ToLowerInvariant(), StringComparison.Ordinal))
+                throw new ApiErrorException(StatusCodes.Status400BadRequest, "possession check failed");
+        }
+
+        upload.Status = FileUploadStatus.Completed;
+        await _db.SaveChangesAsync(ct);
+    }
+
+    // 3 random 64 KB ranges for the possession challenge.
+    private static List<RangeDto> BuildPossessionRanges(long size)
+    {
+        var ranges = new List<RangeDto>();
+        var len = (int)Math.Min(64 * 1024, size);
+        if (len <= 0) return ranges;
+        var maxOffset = size - len;
+        for (var i = 0; i < 3; i++)
+        {
+            var off = maxOffset == 0 ? 0 : Random.Shared.NextInt64(0, maxOffset + 1);
+            ranges.Add(new RangeDto { Offset = off, Length = len });
+        }
+        return ranges;
     }
 
     // Reads the object's first bytes (for magic detection) and its length.

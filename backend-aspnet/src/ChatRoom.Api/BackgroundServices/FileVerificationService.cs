@@ -1,0 +1,99 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using ChatRoom.Api.Data;
+using ChatRoom.Api.Data.Entities;
+using ChatRoom.Api.Realtime;
+using ChatRoom.Api.Storage;
+using Microsoft.EntityFrameworkCore;
+
+namespace ChatRoom.Api.BackgroundServices;
+
+// Phase 2: never trust the client's claimed hash. After an upload completes, stream the
+// object from storage, compute the real SHA-256 and compare:
+//   match    -> status = verified (eligible as a dedup target)
+//   mismatch -> status = rejected, delete the object, and clear + broadcast each attachment
+public class FileVerificationService : BackgroundService
+{
+    private static readonly TimeSpan Interval = TimeSpan.FromMinutes(1);
+
+    private readonly IServiceScopeFactory _scopeFactory;
+    private readonly ILogger<FileVerificationService> _logger;
+
+    public FileVerificationService(IServiceScopeFactory scopeFactory, ILogger<FileVerificationService> logger)
+    {
+        _scopeFactory = scopeFactory;
+        _logger = logger;
+    }
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        try { await Task.Delay(TimeSpan.FromSeconds(30), stoppingToken); }
+        catch (OperationCanceledException) { return; }
+
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try { await RunOnceAsync(stoppingToken); }
+            catch (OperationCanceledException) { break; }
+            catch (Exception ex) { _logger.LogError(ex, "File verification pass failed"); }
+
+            try { await Task.Delay(Interval, stoppingToken); }
+            catch (OperationCanceledException) { break; }
+        }
+    }
+
+    public async Task RunOnceAsync(CancellationToken ct)
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var storage = scope.ServiceProvider.GetRequiredService<IFileStorage>();
+        var manager = scope.ServiceProvider.GetRequiredService<IRoomConnectionManager>();
+
+        // Only files that have a claimed hash to verify (small files skip hashing entirely).
+        var pending = await db.StoredFiles
+            .Where(f => f.Status == StoredFileStatus.Pending && f.Sha256 != "")
+            .OrderBy(f => f.Id)
+            .Take(50)
+            .ToListAsync(ct);
+
+        foreach (var file in pending)
+        {
+            string actual;
+            try
+            {
+                using var obj = await storage.OpenReadAsync(file.StorageKey, ct);
+                var hash = await SHA256.HashDataAsync(obj.Stream, ct);
+                actual = Convert.ToHexString(hash).ToLowerInvariant();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Could not read object for file {Id}", file.Id);
+                continue;
+            }
+
+            if (string.Equals(actual, file.Sha256.Trim().ToLowerInvariant(), StringComparison.Ordinal))
+            {
+                file.Status = StoredFileStatus.Verified;
+                await db.SaveChangesAsync(ct);
+                continue;
+            }
+
+            // Mismatch: reject, delete the object, and notify the room(s) that attachments failed.
+            file.Status = StoredFileStatus.Rejected;
+            try { await storage.DeleteAsync(file.StorageKey, ct); } catch { /* best effort */ }
+
+            var attachments = await db.MessageAttachments
+                .Include(a => a.Message)
+                .Where(a => a.FileId == file.Id)
+                .ToListAsync(ct);
+            db.MessageAttachments.RemoveRange(attachments);
+            await db.SaveChangesAsync(ct);
+
+            foreach (var att in attachments)
+            {
+                var group = $"chat_{att.Message.Room.Slug}";
+                var frame = JsonSerializer.Serialize(new { type = "attachment_removed", attachment_id = att.Id });
+                try { await manager.BroadcastAsync(group, frame, ct); } catch { /* best effort */ }
+            }
+        }
+    }
+}

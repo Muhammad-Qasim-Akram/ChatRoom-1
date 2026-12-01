@@ -25,5 +25,8 @@ public class StorageOptions
         public int MaxFilesPerMessage { get; set; } = 10;
         public long PerUserQuota { get; set; } = 2L * 1024 * 1024 * 1024; // 2 GB
         public int InitRatePerMinute { get; set; } = 30;               // /init rate limit
+
+        // Files smaller than this skip client-side hashing (Phase 2) and are never dedup targets.
+        public long MinHashSkipBytes { get; set; } = 512 * 1024;
     }
 }

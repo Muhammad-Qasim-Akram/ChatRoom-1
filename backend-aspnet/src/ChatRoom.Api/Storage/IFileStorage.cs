@@ -24,6 +24,10 @@ public interface IFileStorage
 
     // Server-side read (for hashing / thumbnails). Caller disposes the stream.
     Task<StorageObjectRef> OpenReadAsync(string key, CancellationToken ct);
+
+    // Read a specific byte range (for the dedup possession check). Works on real S3
+    // (ranged GetObject) and on the in-memory fake.
+    Task<byte[]> ReadRangeAsync(string key, long offset, int length, CancellationToken ct);
 }
 
 // One presigned URL for a single part.

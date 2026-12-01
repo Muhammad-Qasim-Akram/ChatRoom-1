@@ -100,6 +100,8 @@ builder.Services.AddScoped<IFileService, FilesService>();
 
 // Background: remove abandoned uploads / never-sent files after 24h.
 builder.Services.AddHostedService<ChatRoom.Api.BackgroundServices.UploadCleanupService>();
+// Background: verify claimed hashes after upload (dedup integrity).
+builder.Services.AddHostedService<ChatRoom.Api.BackgroundServices.FileVerificationService>();
 
 // CORS: Django used CORS_ALLOW_ALL_ORIGINS = True. We mirror that here.
 builder.Services.AddCors(options =>

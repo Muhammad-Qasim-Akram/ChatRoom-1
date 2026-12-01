@@ -152,4 +152,20 @@ public class S3FileStorage : IFileStorage
         var resp = await _s3.GetObjectAsync(new GetObjectRequest { BucketName = _opt.Bucket, Key = key }, ct);
         return new StorageObjectRef(resp.ResponseStream, resp.ContentLength);
     }
+
+    public async Task<byte[]> ReadRangeAsync(string key, long offset, int length, CancellationToken ct)
+    {
+        await EnsureBucketAsync(ct);
+        // S3 ranged GET: bytes=offset-(offset+length-1).
+        var resp = await _s3.GetObjectAsync(new GetObjectRequest
+        {
+            BucketName = _opt.Bucket,
+            Key = key,
+            Range = $"bytes={offset}-{offset + length - 1}",
+        }, ct);
+
+        using var ms = new MemoryStream();
+        await resp.ResponseStream.CopyToAsync(ms, ct);
+        return ms.ToArray();
+    }
 }

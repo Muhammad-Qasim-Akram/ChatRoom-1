@@ -81,4 +81,12 @@ public class FakeFileStorage : IFileStorage
         var data = _objects[key];
         return Task.FromResult(new StorageObjectRef(new MemoryStream(data), data.Length));
     }
+
+    public Task<byte[]> ReadRangeAsync(string key, long offset, int length, CancellationToken ct)
+    {
+        var data = _objects[key];
+        var buf = new byte[length];
+        Array.Copy(data, (int)offset, buf, 0, length);
+        return Task.FromResult(buf);
+    }
 }
