@@ -26,6 +26,9 @@ public class FakeFileStorage : IFileStorage
         st.Parts[partNumber] = data;
     }
 
+    // Test helper: place a complete object directly (e.g. a pre-existing verified file).
+    public void PutObject(string key, byte[] data) => _objects[key] = data;
+
     public Task<InitiatedUpload> InitiateAsync(string key, string contentType, int partCount, CancellationToken ct)
     {
         LastKey = key;

@@ -166,7 +166,7 @@ public class FilesService : IFileService
 
         var stored = new StoredFile
         {
-            Sha256 = "", // filled in Phase 2 after hash verification
+            Sha256 = upload.Sha256 ?? "", // claimed hash; verified asynchronously (Phase 2)
             Size = length,
             DetectedMime = detected,
             StorageKey = upload.StorageKey,
