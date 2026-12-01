@@ -28,7 +28,7 @@ public class RealtimeServiceTests
         db.Rooms.Add(room);
         await db.SaveChangesAsync();
 
-        return (new RealtimeService(db, new RoomAccessService(db)), db, a, b, room);
+        return (new RealtimeService(db, new RoomAccessService(db), new WebSocketRoomConnectionManager()), db, a, b, room);
     }
 
     [Fact]
@@ -36,7 +36,7 @@ public class RealtimeServiceTests
     {
         var (svc, db, a, b, room) = await SeedAsync();
 
-        var frame = await svc.SaveMessageAsync(a, room, "hello", CancellationToken.None);
+        var frame = await svc.SaveMessageAsync(a, room, "hello", Array.Empty<IncomingAttachment>(), CancellationToken.None);
 
         Assert.NotNull(frame);
         Assert.Contains("\"type\":\"message\"", frame);
@@ -52,7 +52,7 @@ public class RealtimeServiceTests
     public async Task ToggleReaction_Adds_Then_Removes()
     {
         var (svc, db, a, _, room) = await SeedAsync();
-        await svc.SaveMessageAsync(a, room, "x", CancellationToken.None);
+        await svc.SaveMessageAsync(a, room, "x", Array.Empty<IncomingAttachment>(), CancellationToken.None);
         var messageId = await db.Messages.Select(m => m.Id).FirstAsync();
 
         var added = await svc.ToggleReactionAsync(a, room, messageId, "👍", CancellationToken.None);
