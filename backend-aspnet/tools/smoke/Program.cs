@@ -30,7 +30,7 @@ var accessKey = secrets.GetValueOrDefault("Storage:AccessKey") ?? "";
 var secretKey = secrets.GetValueOrDefault("Storage:SecretKey") ?? "";
 
 var http = new HttpClient { BaseAddress = new Uri(api), Timeout = TimeSpan.FromMinutes(5) };
-var rng = new Random(12345);
+var rng = new Random(Guid.NewGuid().GetHashCode());
 var currentStep = "startup";
 int failures = 0;
 
@@ -201,11 +201,14 @@ try
 
     await Step("CORS preflight (browser -> B2)", async () =>
     {
-        // Re-mint a fresh presigned PUT + GET to probe CORS (OPTIONS) as a browser would.
+        // Mint a fresh presigned PUT (unique sha so it is not a dedup hit) + a download URL.
+        var corsData = new byte[64 * 1024];
+        rng.NextBytes(corsData);
+        var corsSha = Convert.ToHexString(SHA256.HashData(corsData)).ToLowerInvariant();
         var init = await PostJson(State.A.Token, "/api/files/init", new
         {
-            name = "cors.bin", size = data.Length, mime = "application/octet-stream",
-            room_id = State.RoomId, sha256 = sha,
+            name = "cors.bin", size = corsData.Length, mime = "application/octet-stream",
+            room_id = State.RoomId, sha256 = corsSha,
         });
         var putUrl = init.GetProperty("parts")[0].GetProperty("url").GetString()!;
         var dl = await GetJson(State.A.Token, $"/api/files/{State.AttachmentId}/download");
@@ -310,7 +313,10 @@ async Task<string> PutPart(int number, byte[] bytes)
 
 async Task ProbeCors(string label, string url, string method)
 {
-    using var req = new HttpRequestMessage(HttpMethod.Options, url);
+    // Strip the presigned query: a browser preflight (OPTIONS) is unsigned, and B2
+    // rejects an OPTIONS carrying a PUT/GET signature before CORS is applied.
+    var unsigned = url.Contains('?') ? url[..url.IndexOf('?')] : url;
+    using var req = new HttpRequestMessage(HttpMethod.Options, unsigned);
     req.Headers.TryAddWithoutValidation("Origin", origin);
     req.Headers.TryAddWithoutValidation("Access-Control-Request-Method", method);
     req.Headers.TryAddWithoutValidation("Access-Control-Request-Headers", "*");
