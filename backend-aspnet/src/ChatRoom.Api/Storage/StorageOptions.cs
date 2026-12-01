@@ -9,10 +9,16 @@ namespace ChatRoom.Api.Storage;
 public class StorageOptions
 {
     public string ServiceUrl { get; set; } = "";
+    // Alias some S3 providers (Backblaze B2) call it "Endpoint"; either is accepted.
+    public string Endpoint { get; set; } = "";
     public string AccessKey { get; set; } = "";
     public string SecretKey { get; set; } = "";
     public string Bucket { get; set; } = "chatroom";
     public string Region { get; set; } = "us-east-1";
+
+    // Optional prefix prepended to every object key (e.g. "smoke-123/"). Empty in
+    // production; the smoke test sets it so all test objects share one deletable prefix.
+    public string KeyPrefix { get; set; } = "";
 
     public int PartSizeBytes { get; set; } = 8 * 1024 * 1024; // 8 MB per part
     public int DownloadTtlSeconds { get; set; } = 300;         // presigned download lives 5 min

@@ -86,13 +86,14 @@ builder.Services.Configure<StorageOptions>(builder.Configuration.GetSection("Sto
 if (!builder.Environment.IsEnvironment("Testing"))
 {
     var storage = builder.Configuration.GetSection("Storage").Get<StorageOptions>() ?? new StorageOptions();
-    if (string.IsNullOrWhiteSpace(storage.ServiceUrl) ||
+    var endpoint = string.IsNullOrWhiteSpace(storage.ServiceUrl) ? storage.Endpoint : storage.ServiceUrl;
+    if (string.IsNullOrWhiteSpace(endpoint) ||
         string.IsNullOrWhiteSpace(storage.AccessKey) ||
         string.IsNullOrWhiteSpace(storage.SecretKey))
     {
         throw new InvalidOperationException(
-            "Storage is not configured. Set Storage:ServiceUrl, Storage:AccessKey, Storage:SecretKey " +
-            "(user-secrets or env Storage__ServiceUrl etc.). See docker-compose.yml for local MinIO.");
+            "Storage is not configured. Set Storage:ServiceUrl (or Storage:Endpoint), Storage:AccessKey, " +
+            "Storage:SecretKey (user-secrets or env Storage__ServiceUrl etc.). See docker-compose.yml for local MinIO.");
     }
 }
 builder.Services.AddSingleton<IFileStorage, S3FileStorage>();

@@ -19,15 +19,19 @@ public class S3FileStorage : IFileStorage
         _opt = options.Value;
 
         // Path-style addressing is required by MinIO (bucket in the path, not the host).
+        var endpoint = !string.IsNullOrWhiteSpace(_opt.ServiceUrl) ? _opt.ServiceUrl : _opt.Endpoint;
         var config = new AmazonS3Config
         {
-            ServiceURL = _opt.ServiceUrl,
+            ServiceURL = endpoint,
             ForcePathStyle = true,
-            RegionEndpoint = RegionEndpoint.GetBySystemName(_opt.Region),
         };
 
         _s3 = new AmazonS3Client(_opt.AccessKey, _opt.SecretKey, config);
     }
+
+    // Prepend the configured key prefix (empty in production) so every object lives
+    // under one namespace; the smoke test uses this to delete all its objects at the end.
+    private string K(string key) => _opt.KeyPrefix + key;
 
     // Create the bucket on first use so local dev (fresh MinIO) just works.
     private async Task EnsureBucketAsync(CancellationToken ct)
@@ -54,7 +58,7 @@ public class S3FileStorage : IFileStorage
         var create = await _s3.InitiateMultipartUploadAsync(new InitiateMultipartUploadRequest
         {
             BucketName = _opt.Bucket,
-            Key = key,
+            Key = K(key),
             ContentType = contentType,
         }, ct);
 
@@ -65,7 +69,7 @@ public class S3FileStorage : IFileStorage
             var req = new GetPreSignedUrlRequest
             {
                 BucketName = _opt.Bucket,
-                Key = key,
+                Key = K(key),
                 Verb = HttpVerb.PUT,
                 Expires = DateTime.UtcNow.AddHours(24),
                 PartNumber = i,
@@ -83,7 +87,7 @@ public class S3FileStorage : IFileStorage
         var resp = await _s3.ListPartsAsync(new ListPartsRequest
         {
             BucketName = _opt.Bucket,
-            Key = key,
+            Key = K(key),
             UploadId = uploadId,
         }, ct);
 
@@ -99,7 +103,7 @@ public class S3FileStorage : IFileStorage
         await _s3.CompleteMultipartUploadAsync(new CompleteMultipartUploadRequest
         {
             BucketName = _opt.Bucket,
-            Key = key,
+            Key = K(key),
             UploadId = uploadId,
             PartETags = parts.Select(p => new PartETag(p.PartNumber, p.ETag)).ToList(),
         }, ct);
@@ -111,7 +115,7 @@ public class S3FileStorage : IFileStorage
         await _s3.AbortMultipartUploadAsync(new AbortMultipartUploadRequest
         {
             BucketName = _opt.Bucket,
-            Key = key,
+            Key = K(key),
             UploadId = uploadId,
         }, ct);
     }
@@ -127,7 +131,7 @@ public class S3FileStorage : IFileStorage
         var req = new GetPreSignedUrlRequest
         {
             BucketName = _opt.Bucket,
-            Key = key,
+            Key = K(key),
             Verb = HttpVerb.GET,
             Expires = DateTime.UtcNow.AddSeconds(_opt.DownloadTtlSeconds),
             ResponseHeaderOverrides = new ResponseHeaderOverrides
@@ -149,8 +153,20 @@ public class S3FileStorage : IFileStorage
     public async Task<StorageObjectRef> OpenReadAsync(string key, CancellationToken ct)
     {
         await EnsureBucketAsync(ct);
-        var resp = await _s3.GetObjectAsync(new GetObjectRequest { BucketName = _opt.Bucket, Key = key }, ct);
-        return new StorageObjectRef(resp.ResponseStream, resp.ContentLength);
+        // S3-compatible stores (B2) can briefly 404 a just-completed multipart object;
+        // retry a few times before giving up.
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                var resp = await _s3.GetObjectAsync(new GetObjectRequest { BucketName = _opt.Bucket, Key = K(key) }, ct);
+                return new StorageObjectRef(resp.ResponseStream, resp.ContentLength);
+            }
+            catch (AmazonS3Exception e) when (e.ErrorCode == "NoSuchKey" && attempt < 5)
+            {
+                await Task.Delay(300 * attempt, ct);
+            }
+        }
     }
 
     public async Task<byte[]> ReadRangeAsync(string key, long offset, int length, CancellationToken ct)
@@ -160,7 +176,7 @@ public class S3FileStorage : IFileStorage
         var resp = await _s3.GetObjectAsync(new GetObjectRequest
         {
             BucketName = _opt.Bucket,
-            Key = key,
+            Key = K(key),
             ByteRange = new ByteRange(offset, offset + length - 1),
         }, ct);
 
@@ -176,7 +192,7 @@ public class S3FileStorage : IFileStorage
         await _s3.PutObjectAsync(new PutObjectRequest
         {
             BucketName = _opt.Bucket,
-            Key = key,
+            Key = K(key),
             ContentType = contentType,
             InputStream = ms,
         }, ct);
