@@ -53,9 +53,11 @@ public class FileSharingTests : IAsyncLifetime
 
         _factory.Storage.PutPart(_factory.Storage.LastKey!, 1, bytes);
 
-        var complete = await (await client.PostAsJsonAsync($"/api/files/{uploadId}/complete",
-            new { parts = new[] { new { part_number = 1, etag = "etag1" } } }))
-            .Content.ReadFromJsonAsync<JsonElement>();
+        var completeResponse = await client.PostAsJsonAsync($"/api/files/{uploadId}/complete",
+            new { parts = new[] { new { part_number = 1, etag = "etag1" } } });
+        Assert.True(completeResponse.IsSuccessStatusCode,
+            $"File completion failed ({(int)completeResponse.StatusCode}): {await completeResponse.Content.ReadAsStringAsync()}");
+        var complete = await completeResponse.Content.ReadFromJsonAsync<JsonElement>();
         return (uploadId, complete.GetProperty("file_id").GetInt64());
     }
 
@@ -143,6 +145,27 @@ public class FileSharingTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Complete_SizeMismatch_IsRejectedAndObjectIsNotStored()
+    {
+        var (token, _, _) = await RegAsync("alice");
+        var client = await AuthedAsync(token);
+        var roomId = await CreateRoomAsync(client, "G");
+        var init = await (await client.PostAsJsonAsync("/api/files/init",
+            new { name = "ok.png", size = PngBytes.Length, mime = "image/png", room_id = roomId }))
+            .Content.ReadFromJsonAsync<JsonElement>();
+        var uploadId = init.GetProperty("upload_id").GetInt64();
+        _factory.Storage.PutPart(_factory.Storage.LastKey!, 1, PngBytes.Concat(new byte[] { 1 }).ToArray());
+
+        var response = await client.PostAsJsonAsync($"/api/files/{uploadId}/complete",
+            new { parts = new[] { new { part_number = 1, etag = "e" } } });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        using var db = _factory.CreateContext();
+        Assert.Equal(FileUploadStatus.Aborted, (await db.FileUploads.FindAsync(uploadId))!.Status);
+        Assert.Empty(db.StoredFiles);
+    }
+
+    [Fact]
     public async Task Download_NonMember_404_Member_200()
     {
         var (aliceTok, aliceId, _) = await RegAsync("alice");
@@ -172,6 +195,11 @@ public class FileSharingTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, aliceDl.StatusCode);
         var body = await aliceDl.Content.ReadFromJsonAsync<JsonElement>();
         Assert.False(string.IsNullOrEmpty(body.GetProperty("url").GetString()));
+
+        var preview = await alice.GetAsync($"/api/files/{attachmentId}/thumbnail");
+        Assert.Equal(HttpStatusCode.OK, preview.StatusCode);
+        Assert.StartsWith("fake://inline/", (await preview.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("url").GetString());
     }
 
     [Fact]
@@ -255,6 +283,12 @@ public class FileSharingTests : IAsyncLifetime
 
         using (var db = _factory.CreateContext())
             Assert.Equal(1, (await db.StoredFiles.AsNoTracking().FirstOrDefaultAsync(f => f.Id == fileId))!.RefCount);
+
+        var history = await (await alice.GetAsync($"/api/chat/rooms/{slug}/"))
+            .Content.ReadFromJsonAsync<JsonElement>();
+        var historyAttachments = history.GetProperty("recent_messages")[0].GetProperty("attachments");
+        Assert.Equal(1, historyAttachments.GetArrayLength());
+        Assert.Equal(attachmentId, historyAttachments[0].GetProperty("id").GetInt64());
 
         // 2) attachment_removed frame after verification rejects the file.
         using (var scope = _factory.Services.CreateScope())

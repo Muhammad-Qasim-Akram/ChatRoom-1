@@ -39,6 +39,42 @@ dotnet run --project src/ChatRoom.Api
 # Swagger UI: https://localhost:<port>/swagger
 ```
 
+## File sharing
+
+The React app defaults to the local ASP.NET API at `http://localhost:5086/api`
+and WebSocket at `ws://localhost:5086`. Override these at build time with
+`REACT_APP_API_URL` and `REACT_APP_WS_URL` when the frontend and API are deployed
+on different hosts.
+
+File bytes are uploaded directly from the browser to S3-compatible storage using
+presigned multipart URLs. Start local MinIO with `docker compose up -d minio`, then
+configure the API from `src/ChatRoom.Api`:
+
+```powershell
+dotnet user-secrets set "Storage:ServiceUrl" "http://localhost:9000"
+dotnet user-secrets set "Storage:AccessKey" "minioadmin"
+dotnet user-secrets set "Storage:SecretKey" "minioadmin"
+dotnet user-secrets set "Storage:Bucket" "chatroom"
+dotnet user-secrets set "Storage:Region" "us-east-1"
+```
+
+These are local-development credentials only. For production, use the provider's
+endpoint, access key, secret key, bucket, and signing region via secret environment
+variables (`Storage__ServiceUrl`, `Storage__AccessKey`, `Storage__SecretKey`,
+`Storage__Bucket`, and `Storage__Region`).
+
+Configure the bucket's CORS policy separately from API CORS. Allow the frontend
+origin, `PUT`, `GET`, and `HEAD`; allow the headers required by the provider and
+expose `ETag` so the browser can complete multipart uploads. For local MinIO, the
+origin is `http://localhost:3000`. For the API, production must set
+`Cors__Origins__0` (and additional indexed values for additional origins) to the
+exact frontend origin. The API intentionally does not allow every origin.
+
+If an upload fails, inspect the browser Network panel: `/api/files/init` and
+`/complete` failures are API/storage errors; a failed presigned `PUT` is usually
+bucket CORS, permissions, or an expired URL. Check the API logs for the underlying
+exception rather than relying on the generic 500 response.
+
 ## Migrations
 ```powershell
 # from backend-aspnet/ (so the local tool is found)

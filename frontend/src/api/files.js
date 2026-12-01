@@ -70,21 +70,64 @@ function hashFile(file, onProgress) {
 }
 
 // PUT one part to a presigned url, retrying up to `attempts` times. Resolves with the ETag.
-function putPart(url, blob, attempts = 3) {
+function putPart(url, blob, attempts = 3, signal) {
   return new Promise((resolve, reject) => {
     const tryOnce = (left) => {
+      if (signal && signal.aborted) {
+        reject(new Error('aborted'));
+        return;
+      }
+
       const xhr = new XMLHttpRequest();
+      let settled = false;
+      const cleanup = () => {
+        if (signal) signal.removeEventListener('abort', onAbort);
+      };
+      const finish = (callback, value) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        callback(value);
+      };
+      const onAbort = () => xhr.abort();
+
       xhr.open('PUT', url);
+      xhr.timeout = 120000;
       xhr.onload = () => {
         if (xhr.status >= 200 && xhr.status < 300) {
-          resolve(xhr.getResponseHeader('ETag') || '');
+          const etag = xhr.getResponseHeader('ETag');
+          if (!etag) {
+            finish(reject, new Error('Storage CORS must expose the ETag response header.'));
+          } else {
+            finish(resolve, etag);
+          }
         } else if (left > 0) {
+          cleanup();
           tryOnce(left - 1);
         } else {
-          reject(new Error(`part upload failed (${xhr.status})`));
+          finish(reject, new Error(`part upload failed (${xhr.status})`));
         }
       };
-      xhr.onerror = () => (left > 0 ? tryOnce(left - 1) : reject(new Error('part upload error')));
+      xhr.onerror = () => {
+        if (signal && signal.aborted) {
+          finish(reject, new Error('aborted'));
+        } else if (left > 0) {
+          cleanup();
+          tryOnce(left - 1);
+        } else {
+          finish(reject, new Error('part upload error'));
+        }
+      };
+      xhr.ontimeout = () => {
+        if (left > 0) {
+          cleanup();
+          tryOnce(left - 1);
+        } else {
+          finish(reject, new Error('part upload timed out'));
+        }
+      };
+      xhr.onabort = () => finish(reject, new Error('aborted'));
+      if (signal) signal.addEventListener('abort', onAbort, { once: true });
       xhr.send(blob);
     };
     tryOnce(attempts);
@@ -105,10 +148,10 @@ async function runPool(items, worker, concurrency = 3) {
   return results;
 }
 
-// Upload a file (resumable, 8MB parts, 3 parallel, 3 retries).
+// Upload a file in 8MB parts, with 3 parallel requests and 3 retries per part.
 // onProgress(fraction 0..1), onChecking(fraction 0..1) for the hash step.
 // Returns { uploadId, fileId, dedup }. Throws if aborted or on failure.
-export async function uploadFile(file, roomId, onProgress, signal, onChecking) {
+export async function uploadFile(file, roomId, onProgress, signal, onChecking, onUploadId) {
   // Phase 2: hash large files so the server can dedup.
   let sha;
   if (file.size >= MIN_HASH) {
@@ -117,14 +160,18 @@ export async function uploadFile(file, roomId, onProgress, signal, onChecking) {
   }
 
   const init = await initFile({ name: file.name, size: file.size, mime: file.type, room_id: roomId, sha256: sha });
+  if (onUploadId) onUploadId(init.upload_id);
+  if (signal && signal.aborted) throw new Error('aborted');
 
   // Dedup hit: prove possession of the challenged ranges, then it's ready to send.
   if (init.dedup) {
     const proofs = [];
     for (const r of init.ranges) {
+      if (signal && signal.aborted) throw new Error('aborted');
       const hex = await sha256Hex(file.slice(r.offset, r.offset + r.length));
       proofs.push({ offset: r.offset, length: r.length, sha256: hex });
     }
+    if (signal && signal.aborted) throw new Error('aborted');
     await api.post(`/files/${init.upload_id}/possession`, { proofs });
     return { uploadId: init.upload_id, fileId: init.file_id, dedup: true };
   }
@@ -134,28 +181,20 @@ export async function uploadFile(file, roomId, onProgress, signal, onChecking) {
   const urlByPart = {};
   init.parts.forEach(p => { urlByPart[p.part_number] = p.url; });
 
-  // Resume: skip parts the server already has.
-  const done = {};
-  try {
-    const existing = await getFileParts(init.upload_id);
-    (existing.parts || []).forEach(p => { done[p.part_number] = p.etag; });
-  } catch (e) { /* ignore resume probe failure */ }
-
-  const missing = [];
-  for (let i = 1; i <= partCount; i++) if (!done[i]) missing.push(i);
-
-  const etags = { ...done };
-  let loaded = Object.keys(done).length * partSize;
+  const missing = Array.from({ length: partCount }, (_, i) => i + 1);
+  const etags = {};
+  let loaded = 0;
   const report = () => onProgress && onProgress(Math.min(1, loaded / file.size));
 
   await runPool(missing, async (partNumber) => {
     if (signal && signal.aborted) throw new Error('aborted');
     const start = (partNumber - 1) * partSize;
     const blob = file.slice(start, Math.min(start + partSize, file.size));
-    const etag = await putPart(urlByPart[partNumber], blob, 3);
+    const etag = await putPart(urlByPart[partNumber], blob, 3, signal);
     etags[partNumber] = etag;
     loaded += blob.size;
     report();
+    if (signal && signal.aborted) throw new Error('aborted');
   }, 3);
 
   report();

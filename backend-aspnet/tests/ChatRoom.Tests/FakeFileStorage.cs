@@ -72,6 +72,12 @@ public class FakeFileStorage : IFileStorage
         return Task.FromResult(new PresignedDownload($"fake://dl/{key}", 300));
     }
 
+    public Task<PresignedDownload> PresignInlineAsync(string key, string contentType, CancellationToken ct)
+    {
+        LastPresignKey = key;
+        return Task.FromResult(new PresignedDownload($"fake://inline/{key}", 300));
+    }
+
     public Task DeleteAsync(string key, CancellationToken ct)
     {
         _objects.Remove(key);

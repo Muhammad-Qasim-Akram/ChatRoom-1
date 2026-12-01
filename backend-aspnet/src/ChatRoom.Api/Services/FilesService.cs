@@ -5,6 +5,8 @@ using ChatRoom.Api.Files;
 using ChatRoom.Api.Storage;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+using System.Buffers.Binary;
+using System.Text;
 using System.Security.Cryptography;
 
 namespace ChatRoom.Api.Services;
@@ -27,13 +29,22 @@ public class FilesService : IFileService
     private readonly IRoomAccessService _access;
     private readonly IFileStorage _storage;
     private readonly StorageOptions _opt;
+    private readonly byte[] _possessionKey;
 
-    public FilesService(AppDbContext db, IRoomAccessService access, IFileStorage storage, IOptions<StorageOptions> opt)
+    public FilesService(
+        AppDbContext db,
+        IRoomAccessService access,
+        IFileStorage storage,
+        IOptions<StorageOptions> opt,
+        IOptions<JwtOptions> jwt)
     {
         _db = db;
         _access = access;
         _storage = storage;
         _opt = opt.Value;
+        _possessionKey = HMACSHA256.HashData(
+            Encoding.UTF8.GetBytes(jwt.Value.SigningKey),
+            Encoding.UTF8.GetBytes("ChatRoom file possession challenge v1"));
     }
 
     public async Task<InitFileResponse> InitAsync(long userId, InitFileRequest req, CancellationToken ct)
@@ -44,6 +55,14 @@ public class FilesService : IFileService
             throw new ValidationException(new Dictionary<string, string[]> { ["size"] = new[] { "Invalid size." } });
         if (req.Size > limits.MaxFileSize)
             throw new ApiErrorException(StatusCodes.Status400BadRequest, "file too large");
+        if (string.IsNullOrWhiteSpace(req.Name) || req.Name.Length > 255)
+            throw new ValidationException(new Dictionary<string, string[]> { ["name"] = new[] { "Invalid file name." } });
+        if ((req.Mime?.Length ?? 0) > 100)
+            throw new ValidationException(new Dictionary<string, string[]> { ["mime"] = new[] { "Invalid content type." } });
+
+        var sha = req.Sha256?.Trim().ToLowerInvariant();
+        if (sha is not null && (sha.Length != 64 || !sha.All(Uri.IsHexDigit)))
+            throw new ValidationException(new Dictionary<string, string[]> { ["sha256"] = new[] { "Invalid SHA-256 hash." } });
 
         // Room must exist and be visible to the caller (404 for private/direct non-members).
         if (!await _access.CanAccessAsync(userId, req.RoomId, ct))
@@ -55,19 +74,11 @@ public class FilesService : IFileService
         if (recent >= limits.InitRatePerMinute)
             throw new ApiErrorException(StatusCodes.Status429TooManyRequests, "too many uploads, slow down");
 
-        // Per-user quota = sum of sizes of the user's non-aborted uploads.
-        var used = await _db.FileUploads
-            .Where(u => u.UserId == userId && u.Status != FileUploadStatus.Aborted)
-            .SumAsync(u => (long?)u.Size, ct) ?? 0;
-        if (used + req.Size > limits.PerUserQuota)
-            throw new ApiErrorException(StatusCodes.Status400BadRequest, "storage quota exceeded");
-
         var partSize = _opt.PartSizeBytes;
 
         // Phase 2 dedup: if the client supplied a hash (and the file is large enough to
         // hash) and a VERIFIED file with the same hash+size already exists, don't upload —
         // create a pending upload that the client must unlock via the possession check.
-        var sha = req.Sha256?.Trim().ToLowerInvariant();
         var canHash = !string.IsNullOrEmpty(sha) && sha.Length == 64 && req.Size >= _opt.Limits.MinHashSkipBytes;
         if (canHash)
         {
@@ -102,10 +113,14 @@ public class FilesService : IFileService
                     UploadId = dedupUpload.Id,
                     Dedup = true,
                     FileId = existing.Id,
-                    Ranges = BuildPossessionRanges(req.Size),
+                    Ranges = BuildPossessionRanges(dedupUpload.Id, req.Size),
                 };
             }
         }
+
+        var used = await GetUserStoredBytesAsync(userId, ct);
+        if (used + req.Size > limits.PerUserQuota)
+            throw new ApiErrorException(StatusCodes.Status400BadRequest, "storage quota exceeded");
 
         var partCount = (int)Math.Max(1, (req.Size + partSize - 1) / partSize);
         var key = Guid.NewGuid().ToString("N"); // opaque object key; never exposed to clients
@@ -125,22 +140,33 @@ public class FilesService : IFileService
         _db.FileUploads.Add(upload);
         await _db.SaveChangesAsync(ct);
 
-        var init = await _storage.InitiateAsync(key, req.Mime ?? "application/octet-stream", partCount, ct);
-        upload.StorageUploadId = init.UploadId;
-        await _db.SaveChangesAsync(ct);
-
-        return new InitFileResponse
+        try
         {
-            UploadId = upload.Id,
-            PartSize = partSize,
-            Parts = init.Parts.Select(p => new PresignedPartDto { PartNumber = p.PartNumber, Url = p.Url }).ToList(),
-        };
+            var init = await _storage.InitiateAsync(key, req.Mime ?? "application/octet-stream", partCount, ct);
+            upload.StorageUploadId = init.UploadId;
+            await _db.SaveChangesAsync(ct);
+
+            return new InitFileResponse
+            {
+                UploadId = upload.Id,
+                PartSize = partSize,
+                Parts = init.Parts.Select(p => new PresignedPartDto { PartNumber = p.PartNumber, Url = p.Url }).ToList(),
+            };
+        }
+        catch
+        {
+            upload.Status = FileUploadStatus.Aborted;
+            await _db.SaveChangesAsync(CancellationToken.None);
+            throw;
+        }
     }
 
     public async Task<PartsResponse> GetPartsAsync(long userId, long uploadId, CancellationToken ct)
     {
         var upload = await _db.FileUploads.FirstOrDefaultAsync(u => u.Id == uploadId && u.UserId == userId, ct)
             ?? throw new ApiErrorException(StatusCodes.Status404NotFound, "upload not found");
+        if (upload.Status != FileUploadStatus.Pending || string.IsNullOrEmpty(upload.StorageUploadId))
+            throw new ApiErrorException(StatusCodes.Status400BadRequest, "upload has no active multipart session");
 
         var parts = await _storage.ListPartsAsync(upload.StorageKey, upload.StorageUploadId!, ct);
         return new PartsResponse
@@ -155,12 +181,27 @@ public class FilesService : IFileService
             ?? throw new ApiErrorException(StatusCodes.Status404NotFound, "upload not found");
         if (upload.Status != FileUploadStatus.Pending)
             throw new ApiErrorException(StatusCodes.Status400BadRequest, "upload is not pending");
+        var partCount = (int)Math.Max(1, (upload.Size + _opt.PartSizeBytes - 1) / _opt.PartSizeBytes);
+        if (string.IsNullOrEmpty(upload.StorageUploadId) ||
+            req.Parts is null ||
+            req.Parts.Count != partCount ||
+            req.Parts.Any(p => p is null || p.PartNumber < 1 || p.PartNumber > partCount || string.IsNullOrWhiteSpace(p.ETag)) ||
+            req.Parts.Select(p => p.PartNumber).Distinct().Count() != partCount)
+            throw new ApiErrorException(StatusCodes.Status400BadRequest, "invalid multipart parts");
 
         await _storage.CompleteAsync(upload.StorageKey, upload.StorageUploadId!,
             req.Parts.Select(p => new CompletedPart(p.PartNumber, p.ETag)).ToList(), ct);
 
         // Magic-number check on the real bytes now that they exist in storage (condition 1).
         var (detected, length) = await ReadHeaderAsync(upload.StorageKey, ct);
+
+        if (length != upload.Size || length > _opt.Limits.MaxFileSize)
+        {
+            await _storage.DeleteAsync(upload.StorageKey, ct);
+            upload.Status = FileUploadStatus.Aborted;
+            await _db.SaveChangesAsync(ct);
+            throw new ApiErrorException(StatusCodes.Status400BadRequest, "uploaded file size does not match");
+        }
 
         if (MagicNumbers.IsBlocked(detected, upload.OriginalName) ||
             MagicNumbers.IsImageMismatch(upload.DetectedMime, detected))
@@ -198,9 +239,11 @@ public class FilesService : IFileService
         var upload = await _db.FileUploads.FirstOrDefaultAsync(u => u.Id == uploadId && u.UserId == userId, ct)
             ?? throw new ApiErrorException(StatusCodes.Status404NotFound, "upload not found");
 
-        if (upload.Status == FileUploadStatus.Pending && upload.StorageUploadId is not null)
-            await _storage.AbortAsync(upload.StorageKey, upload.StorageUploadId, ct);
+        if (upload.Status != FileUploadStatus.Pending)
+            return;
 
+        if (upload.StorageUploadId is not null)
+            await _storage.AbortAsync(upload.StorageKey, upload.StorageUploadId, ct);
         upload.Status = FileUploadStatus.Aborted;
         await _db.SaveChangesAsync(ct);
     }
@@ -218,6 +261,9 @@ public class FilesService : IFileService
             throw new ApiErrorException(StatusCodes.Status404NotFound, "file not found");
 
         // Pending OR verified files are downloadable by members (condition 4).
+        if (att.File.Status == StoredFileStatus.Rejected)
+            throw new ApiErrorException(StatusCodes.Status404NotFound, "file not found");
+
         var dl = await _storage.PresignDownloadAsync(att.File.StorageKey, att.OriginalName, ct);
         return new DownloadResponse { Url = dl.Url, ExpiresIn = dl.ExpiresInSeconds };
     }
@@ -227,19 +273,24 @@ public class FilesService : IFileService
     {
         var att = await _db.MessageAttachments
                 .Include(a => a.Message)
+                .Include(a => a.File)
                 .FirstOrDefaultAsync(a => a.Id == attachmentId, ct)
             ?? throw new ApiErrorException(StatusCodes.Status404NotFound, "file not found");
 
         if (!await _access.CanAccessAsync(userId, att.Message.RoomId, ct))
             throw new ApiErrorException(StatusCodes.Status404NotFound, "file not found");
 
-        if (att.ThumbnailFileId is null)
+        if (att.File.Status == StoredFileStatus.Rejected ||
+            !att.File.DetectedMime.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
             throw new ApiErrorException(StatusCodes.Status404NotFound, "thumbnail not found");
 
-        var thumb = await _db.StoredFiles.FirstOrDefaultAsync(f => f.Id == att.ThumbnailFileId, ct)
-            ?? throw new ApiErrorException(StatusCodes.Status404NotFound, "thumbnail not found");
+        var thumb = att.ThumbnailFileId is null
+            ? att.File
+            : await _db.StoredFiles.FirstOrDefaultAsync(f => f.Id == att.ThumbnailFileId, ct);
+        if (thumb is null || thumb.Status == StoredFileStatus.Rejected)
+            throw new ApiErrorException(StatusCodes.Status404NotFound, "thumbnail not found");
 
-        var dl = await _storage.PresignDownloadAsync(thumb.StorageKey, "thumbnail.webp", ct);
+        var dl = await _storage.PresignInlineAsync(thumb.StorageKey, thumb.DetectedMime, ct);
         return new DownloadResponse { Url = dl.Url, ExpiresIn = dl.ExpiresInSeconds };
     }
 
@@ -253,9 +304,22 @@ public class FilesService : IFileService
         var file = await _db.StoredFiles.FirstOrDefaultAsync(f => f.Id == upload.FileId, ct)
             ?? throw new ApiErrorException(StatusCodes.Status404NotFound, "file not found");
 
-        foreach (var p in req.Proofs)
+        var expectedRanges = BuildPossessionRanges(upload.Id, file.Size);
+        if (req.Proofs is null || req.Proofs.Count != expectedRanges.Count)
+            throw new ApiErrorException(StatusCodes.Status400BadRequest, "possession check failed");
+
+        for (var i = 0; i < expectedRanges.Count; i++)
         {
+            var p = req.Proofs[i];
+            var expected = expectedRanges[i];
+            if (p is null || p.Offset != expected.Offset || p.Length != expected.Length ||
+                string.IsNullOrEmpty(p.Sha256) || p.Sha256.Length != 64)
+                throw new ApiErrorException(StatusCodes.Status400BadRequest, "possession check failed");
+
             var bytes = await _storage.ReadRangeAsync(file.StorageKey, p.Offset, p.Length, ct);
+            if (bytes.Length != p.Length)
+                throw new ApiErrorException(StatusCodes.Status400BadRequest, "possession check failed");
+
             var hex = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
             if (!string.Equals(hex, p.Sha256?.Trim().ToLowerInvariant(), StringComparison.Ordinal))
                 throw new ApiErrorException(StatusCodes.Status400BadRequest, "possession check failed");
@@ -266,7 +330,7 @@ public class FilesService : IFileService
     }
 
     // 3 random 64 KB ranges for the possession challenge.
-    private static List<RangeDto> BuildPossessionRanges(long size)
+    private List<RangeDto> BuildPossessionRanges(long uploadId, long size)
     {
         var ranges = new List<RangeDto>();
         var len = (int)Math.Min(64 * 1024, size);
@@ -274,10 +338,43 @@ public class FilesService : IFileService
         var maxOffset = size - len;
         for (var i = 0; i < 3; i++)
         {
-            var off = maxOffset == 0 ? 0 : Random.Shared.NextInt64(0, maxOffset + 1);
+            var seed = Encoding.UTF8.GetBytes($"file-possession-v1:{uploadId}:{size}:{i}");
+            var digest = HMACSHA256.HashData(_possessionKey, seed);
+            var random = BinaryPrimitives.ReadUInt64BigEndian(digest);
+            var off = maxOffset == 0 ? 0 : (long)(random % ((ulong)maxOffset + 1));
             ranges.Add(new RangeDto { Offset = off, Length = len });
         }
         return ranges;
+    }
+
+    private async Task<long> GetUserStoredBytesAsync(long userId, CancellationToken ct)
+    {
+        var attachedFileIds = _db.MessageAttachments
+            .Where(a => a.Message.SenderId == userId)
+            .Select(a => a.FileId)
+            .Distinct();
+        var attachedBytes = await _db.StoredFiles
+            .Where(f => attachedFileIds.Contains(f.Id))
+            .SumAsync(f => (long?)f.Size, ct) ?? 0;
+
+        var unattachedCompletedFileIds = _db.FileUploads
+            .Where(u => u.UserId == userId &&
+                        u.Status == FileUploadStatus.Completed &&
+                        u.FileId != null &&
+                        !_db.MessageAttachments.Any(a => a.FileId == u.FileId))
+            .Select(u => u.FileId!.Value)
+            .Distinct();
+        var unattachedCompletedBytes = await _db.StoredFiles
+            .Where(f => unattachedCompletedFileIds.Contains(f.Id))
+            .SumAsync(f => (long?)f.Size, ct) ?? 0;
+
+        var inFlightBytes = await _db.FileUploads
+            .Where(u => u.UserId == userId &&
+                        u.Status == FileUploadStatus.Pending &&
+                        u.FileId == null)
+            .SumAsync(u => (long?)u.Size, ct) ?? 0;
+
+        return attachedBytes + unattachedCompletedBytes + inFlightBytes;
     }
 
     // Reads the object's first bytes (for magic detection) and its length.

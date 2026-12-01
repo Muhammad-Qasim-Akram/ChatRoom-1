@@ -3,7 +3,9 @@ using System.Text.Json;
 using ChatRoom.Api.Data;
 using ChatRoom.Api.Data.Entities;
 using ChatRoom.Api.Services;
+using ChatRoom.Api.Storage;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 
 namespace ChatRoom.Api.Realtime;
 
@@ -13,7 +15,13 @@ public sealed record IncomingAttachment(long UploadId, string Name);
 public interface IRealtimeService
 {
     Task SetOnlineAsync(User user, bool online, CancellationToken ct);
-    Task<string?> SaveMessageAsync(User user, Room room, string content, IReadOnlyList<IncomingAttachment> attachments, CancellationToken ct);
+    Task<string?> SaveMessageAsync(
+        User user,
+        Room room,
+        string content,
+        IReadOnlyList<IncomingAttachment> attachments,
+        CancellationToken ct,
+        string? clientMessageId = null);
     Task<string?> ToggleReactionAsync(User user, Room room, long messageId, string emoji, CancellationToken ct);
     Task BroadcastMessageDeletedAsync(Room room, long messageId, CancellationToken ct);
     Task BroadcastAttachmentRemovedAsync(Room room, long attachmentId, CancellationToken ct);
@@ -26,6 +34,7 @@ public class RealtimeService : IRealtimeService
     private readonly AppDbContext _db;
     private readonly IRoomAccessService _access;
     private readonly IRoomConnectionManager _manager;
+    private readonly int _maxFilesPerMessage;
 
     // snake_case + the same timestamp format Django used (str(datetime) -> "YYYY-MM-DD HH:MM:SS+00:00").
     private static readonly JsonSerializerOptions JsonOpts = new()
@@ -33,11 +42,16 @@ public class RealtimeService : IRealtimeService
         PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
     };
 
-    public RealtimeService(AppDbContext db, IRoomAccessService access, IRoomConnectionManager manager)
+    public RealtimeService(
+        AppDbContext db,
+        IRoomAccessService access,
+        IRoomConnectionManager manager,
+        IOptions<StorageOptions> storage)
     {
         _db = db;
         _access = access;
         _manager = manager;
+        _maxFilesPerMessage = storage.Value.Limits.MaxFilesPerMessage;
     }
 
     public async Task SetOnlineAsync(User user, bool online, CancellationToken ct)
@@ -49,10 +63,18 @@ public class RealtimeService : IRealtimeService
         await _db.SaveChangesAsync(ct);
     }
 
-    public async Task<string?> SaveMessageAsync(User user, Room room, string content, IReadOnlyList<IncomingAttachment> attachments, CancellationToken ct)
+    public async Task<string?> SaveMessageAsync(
+        User user,
+        Room room,
+        string content,
+        IReadOnlyList<IncomingAttachment> attachments,
+        CancellationToken ct,
+        string? clientMessageId = null)
     {
         // Defense in depth: even if a socket is open, a non-member cannot post.
         if (!await _access.CanAccessAsync(user.Id, room.Id, ct)) return null;
+        if (attachments.Count > _maxFilesPerMessage)
+            return SerializeMessageError("too_many_attachments", clientMessageId);
 
         // Resolve + validate attachments. A file may be referenced only after its upload
         // completed and the magic-number check passed (condition 1): completed upload, owned
@@ -63,10 +85,12 @@ public class RealtimeService : IRealtimeService
             var up = await _db.FileUploads.FirstOrDefaultAsync(u =>
                 u.Id == a.UploadId && u.UserId == user.Id &&
                 u.Status == FileUploadStatus.Completed && u.RoomId == room.Id && u.FileId != null, ct);
-            if (up is null) return null;
+            if (up is null)
+                return SerializeMessageError("attachment_unavailable", clientMessageId);
 
             var file = await _db.StoredFiles.FirstOrDefaultAsync(f => f.Id == up.FileId, ct);
-            if (file is null) return null;
+            if (file is null || file.Status == StoredFileStatus.Rejected)
+                return SerializeMessageError("attachment_unavailable", clientMessageId);
 
             resolved.Add((file, up.OriginalName));
         }
@@ -145,9 +169,18 @@ public class RealtimeService : IRealtimeService
             message = content,
             username = user.Username,
             timestamp = FormatTimestamp(message.Timestamp),
+            client_message_id = clientMessageId,
             attachments = attachmentDtos, // additive; old clients ignore it
         }, JsonOpts);
     }
+
+    private static string SerializeMessageError(string code, string? clientMessageId) =>
+        JsonSerializer.Serialize(new
+        {
+            type = "message_error",
+            code,
+            client_message_id = clientMessageId,
+        }, JsonOpts);
 
     public async Task<string?> ToggleReactionAsync(User user, Room room, long messageId, string emoji, CancellationToken ct)
     {

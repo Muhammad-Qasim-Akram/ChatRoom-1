@@ -105,11 +105,21 @@ builder.Services.AddHostedService<ChatRoom.Api.BackgroundServices.UploadCleanupS
 // Background: verify claimed hashes after upload (dedup integrity).
 builder.Services.AddHostedService<ChatRoom.Api.BackgroundServices.FileVerificationService>();
 
-// CORS: Django used CORS_ALLOW_ALL_ORIGINS = True. We mirror that here.
+// The API origin is separate from the object-store CORS policy used by presigned URLs.
+var corsOrigins = builder.Configuration.GetSection("Cors:Origins").Get<string[]>() ?? Array.Empty<string>();
+if (builder.Environment.IsDevelopment() && corsOrigins.Length == 0)
+    corsOrigins = new[] { "http://localhost:3000" };
+if (!builder.Environment.IsDevelopment() &&
+    !builder.Environment.IsEnvironment("Testing") &&
+    corsOrigins.Length == 0)
+{
+    throw new InvalidOperationException("Configure Cors:Origins with the frontend origin(s).");
+}
+
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("AllowFrontend", policy =>
-        policy.AllowAnyOrigin().AllowAnyHeader().AllowAnyMethod());
+        policy.WithOrigins(corsOrigins).AllowAnyHeader().AllowAnyMethod());
 });
 
 var app = builder.Build();

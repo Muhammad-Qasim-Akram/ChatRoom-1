@@ -25,6 +25,7 @@ export default function ChatPage() {
   const [pendingAttachments, setPendingAttachments] = useState([]); // {upload_id,name}
   const [dragging, setDragging] = useState(false);
   const [quality, setQuality] = useState('standard'); // 'standard' | 'original'
+  const [sendError, setSendError] = useState('');
 
   const wsRef = useRef(null);
   const bottomRef = useRef(null);
@@ -33,6 +34,8 @@ export default function ChatPage() {
   const uploadKeyRef = useRef(0);
   const filesRef = useRef({}); // key -> File (for retry)
   const controllersRef = useRef({}); // key -> AbortController
+  const uploadIdsRef = useRef({});
+  const sentAttachmentsRef = useRef({});
 
   useEffect(() => {
     const loadRoom = async () => {
@@ -49,7 +52,7 @@ export default function ChatPage() {
 
   useEffect(() => {
     if (!accessToken) return;
-    const wsUrl = process.env.REACT_APP_WS_URL || 'ws://localhost:8000';
+    const wsUrl = process.env.REACT_APP_WS_URL || 'ws://localhost:5086';
     const ws = new WebSocket(`${wsUrl}/ws/chat/${slug}/?token=${accessToken}`);
     wsRef.current = ws;
 
@@ -63,6 +66,8 @@ export default function ChatPage() {
       const data = JSON.parse(event.data);
 
       if (data.type === 'message') {
+        if (data.client_message_id) delete sentAttachmentsRef.current[data.client_message_id];
+        setSendError('');
         setMessages(prev => [...prev, {
           id: data.message_id,
           content: data.message,
@@ -92,6 +97,15 @@ export default function ChatPage() {
           ...m,
           attachments: (m.attachments || []).filter(a => a.id !== data.attachment_id),
         })));
+      } else if (data.type === 'message_error') {
+        const failedAttachments = sentAttachmentsRef.current[data.client_message_id];
+        if (failedAttachments) {
+          setPendingAttachments(prev => [...failedAttachments, ...prev]);
+          delete sentAttachmentsRef.current[data.client_message_id];
+        }
+        setSendError(data.code === 'too_many_attachments'
+          ? 'Too many files in one message.'
+          : 'One or more attached files are no longer available. Please attach them again.');
       }
     };
 
@@ -112,10 +126,15 @@ export default function ChatPage() {
   }, []);
 
   const startUpload = async (file) => {
+    if (!room) {
+      setSendError('Room is still loading. Please try again in a moment.');
+      return;
+    }
     const key = ++uploadKeyRef.current;
+    const isImage = !!(file.type && file.type.startsWith('image/'));
     const controller = new AbortController();
     controllersRef.current[key] = controller;
-    setUploads(prev => [...prev, { key, name: file.name, progress: 0, status: 'checking' }]);
+    setUploads(prev => [...prev, { key, name: file.name, progress: 0, status: 'checking', isImage }]);
     try {
       // Phase 3: optionally compress images before hashing/uploading.
       let toUpload = file;
@@ -133,21 +152,34 @@ export default function ChatPage() {
 
       const res = await uploadFile(
         toUpload,
-        slug,
+        room.id,
         (f) => setUploads(prev => prev.map(u => (u.key === key ? { ...u, progress: f, status: 'uploading' } : u))),
         controller.signal,
         (f) => setUploads(prev => prev.map(u => (u.key === key ? { ...u, progress: f, status: 'checking' } : u))),
+        (uploadId) => {
+          if (controller.signal.aborted) {
+            abortFile(uploadId).catch(error => {
+              setSendError(error.response?.data?.error || error.message);
+            });
+            return;
+          }
+          uploadIdsRef.current[key] = uploadId;
+          setUploads(prev => prev.map(u => (u.key === key ? { ...u, uploadId } : u)));
+        },
       );
+      delete filesRef.current[key];
+      delete uploadIdsRef.current[key];
       setUploads(prev => prev.map(u => (u.key === key ? {
         ...u, progress: 1, status: 'done', dedup: res.dedup, uploadId: res.uploadId,
         compressed, origSize, finalSize,
       } : u)));
-      setPendingAttachments(prev => [...prev, { upload_id: res.uploadId, name: toUpload.name }]);
+      setPendingAttachments(prev => [...prev, { upload_id: res.uploadId, name: toUpload.name, isImage }]);
     } catch (e) {
       if (e.message === 'aborted') {
         setUploads(prev => prev.filter(u => u.key !== key));
       } else {
-        setUploads(prev => prev.map(u => (u.key === key ? { ...u, status: 'error', error: e.message } : u)));
+        const detail = e.response?.data?.error || e.response?.data?.detail || e.message;
+        setUploads(prev => prev.map(u => (u.key === key ? { ...u, status: 'error', error: detail } : u)));
       }
     } finally {
       delete controllersRef.current[key];
@@ -161,12 +193,27 @@ export default function ChatPage() {
   const cancelUpload = async (key) => {
     controllersRef.current[key]?.abort();
     const u = uploads.find(x => x.key === key);
-    if (u?.uploadId) { try { await abortFile(u.uploadId); } catch (e) { /* ignore */ } }
+    const uploadId = uploadIdsRef.current[key] || u?.uploadId;
+    if (uploadId) {
+      try { await abortFile(uploadId); }
+      catch (e) { setSendError(e.response?.data?.error || e.message); }
+    }
+    delete uploadIdsRef.current[key];
     setUploads(prev => prev.filter(x => x.key !== key));
   };
 
-  const retryUpload = (key) => {
+  const retryUpload = async (key) => {
     const file = filesRef.current[key];
+    const upload = uploads.find(x => x.key === key);
+    const uploadId = uploadIdsRef.current[key] || upload?.uploadId;
+    if (uploadId) {
+      try { await abortFile(uploadId); }
+      catch (e) {
+        setSendError(e.response?.data?.error || e.message);
+        return;
+      }
+    }
+    delete uploadIdsRef.current[key];
     setUploads(prev => prev.filter(x => x.key !== key));
     if (file) startUpload(file);
   };
@@ -175,13 +222,17 @@ export default function ChatPage() {
     const text = inputText.trim();
     const hasAttachments = pendingAttachments.length > 0;
     if ((!text && !hasAttachments) || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
+    const clientMessageId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    if (hasAttachments) sentAttachmentsRef.current[clientMessageId] = pendingAttachments;
     wsRef.current.send(JSON.stringify({
       type: 'message',
       message: text,
+      client_message_id: clientMessageId,
       attachments: pendingAttachments.map(a => ({ upload_id: a.upload_id, name: a.name })),
     }));
     setInputText('');
     setPendingAttachments([]);
+    setSendError('');
   };
 
   const sendReaction = (messageId, emoji) => {
@@ -302,7 +353,7 @@ export default function ChatPage() {
 
       <div className="chat-input-area">
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 6, fontSize: 12, color: '#aaa' }}>
-          <span>image quality:</span>
+          <span>image quality for new uploads:</span>
           <button onClick={() => setQuality('standard')} style={quality === 'standard' ? activeChip : chipStyle}>Standard</button>
           <button onClick={() => setQuality('original')} style={quality === 'original' ? activeChip : chipStyle}>Original</button>
         </div>
@@ -355,12 +406,13 @@ export default function ChatPage() {
             ))}
           </div>
         )}
+        {sendError && <p role="alert" style={{ color: '#f88', fontSize: 12, margin: '0 0 6px' }}>{sendError}</p>}
 
         <div className="chat-input-wrap">
           <button
             className="attach-btn"
             onClick={() => attachInputRef.current?.click()}
-            disabled={!connected}
+            disabled={!connected || !room}
             title="attach files"
             style={{ background: 'transparent', border: 'none', color: '#aaa', cursor: 'pointer', fontSize: 18 }}
           >
@@ -400,15 +452,17 @@ const chipBtn = { background: 'transparent', border: '1px solid #555', borderRad
 // One rendered attachment: inline image preview, or a download button with size.
 function AttachmentView({ att }) {
   const [url, setUrl] = useState(null);
+  const [downloadError, setDownloadError] = useState('');
   const isInlineImage = att.kind === 'image' && INLINE_IMAGE_TYPES.includes(att.mime);
 
   useEffect(() => {
     if (!isInlineImage) return;
     let active = true;
-    // Prefer the smaller server thumbnail; fall back to the full image.
     getThumbnailUrl(att.id)
       .then(r => { if (active) setUrl(r.url); })
-      .catch(() => getDownloadUrl(att.id).then(r => { if (active) setUrl(r.url); }).catch(() => { }));
+      .catch(e => {
+        if (active) setDownloadError(e.response?.data?.error || e.message);
+      });
     return () => { active = false; };
   }, [att.id, isInlineImage]);
 
@@ -416,7 +470,9 @@ function AttachmentView({ att }) {
     try {
       const r = await getDownloadUrl(att.id);
       window.open(r.url, '_blank', 'noopener');
-    } catch (e) { /* ignore */ }
+    } catch (e) {
+      setDownloadError(e.response?.data?.error || e.message);
+    }
   };
 
   if (isInlineImage && url) {
@@ -424,10 +480,13 @@ function AttachmentView({ att }) {
   }
 
   return (
-    <button onClick={openDownload} style={{ ...chipStyle, display: 'flex', alignItems: 'center', gap: 6 }}>
-      <span>📄 {att.name}</span>
-      <span style={{ color: '#888' }}>({formatSize(att.size)})</span>
-    </button>
+    <span>
+      <button onClick={openDownload} style={{ ...chipStyle, display: 'flex', alignItems: 'center', gap: 6 }}>
+        <span>📄 {att.name}</span>
+        <span style={{ color: '#888' }}>({formatSize(att.size)})</span>
+      </button>
+      {downloadError && <span role="alert" style={{ color: '#f88', fontSize: 11 }}>{downloadError}</span>}
+    </span>
   );
 }
 

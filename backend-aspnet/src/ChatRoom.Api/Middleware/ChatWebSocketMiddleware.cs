@@ -73,7 +73,7 @@ public class ChatWebSocketMiddleware
 
         try
         {
-            await ReceiveLoop(socket, user, room, group, realtime);
+            await ReceiveLoop(socket, connection, user, room, group, realtime);
         }
         finally
         {
@@ -85,7 +85,13 @@ public class ChatWebSocketMiddleware
         }
     }
 
-    private async Task ReceiveLoop(WebSocket socket, Data.Entities.User user, Data.Entities.Room room, string group, IRealtimeService realtime)
+    private async Task ReceiveLoop(
+        WebSocket socket,
+        RoomConnection connection,
+        Data.Entities.User user,
+        Data.Entities.Room room,
+        string group,
+        IRealtimeService realtime)
     {
         var buffer = new byte[8 * 1024];
         while (socket.State == WebSocketState.Open)
@@ -138,8 +144,23 @@ public class ChatWebSocketMiddleware
                         }
                     }
 
-                    var frame = await realtime.SaveMessageAsync(user, room, content, attachments, CancellationToken.None);
-                    if (frame is not null) await _manager.BroadcastAsync(group, frame, CancellationToken.None);
+                    var clientMessageId = root.TryGetProperty("client_message_id", out var clientId) &&
+                                          clientId.ValueKind == JsonValueKind.String
+                        ? clientId.GetString()
+                        : null;
+                    var frame = await realtime.SaveMessageAsync(
+                        user, room, content, attachments, CancellationToken.None, clientMessageId);
+                    if (frame is not null)
+                    {
+                        using var response = JsonDocument.Parse(frame);
+                        var responseType = response.RootElement.TryGetProperty("type", out var responseTypeElement)
+                            ? responseTypeElement.GetString()
+                            : null;
+                        if (responseType == "message_error")
+                            await connection.SendAsync(frame, CancellationToken.None);
+                        else
+                            await _manager.BroadcastAsync(group, frame, CancellationToken.None);
+                    }
                 }
                 else if (type == "reaction")
                 {

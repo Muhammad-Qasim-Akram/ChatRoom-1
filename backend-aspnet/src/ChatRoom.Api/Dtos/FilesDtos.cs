@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace ChatRoom.Api.Dtos;
 
 // ---- request DTOs ----
@@ -19,6 +21,8 @@ public class CompleteFileRequest
 public class PartDto
 {
     public int PartNumber { get; set; }
+
+    [JsonPropertyName("etag")]
     public string ETag { get; set; } = "";
 }
 

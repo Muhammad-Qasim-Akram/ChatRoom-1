@@ -154,6 +154,7 @@ public class RoomsService : IRoomsService
         if (room is null) return null;
 
         var recent = await MessageQueries.ProjectAsync(
+            _db,
             _db.Messages.AsNoTracking().Where(m => m.RoomId == room.Id),
             take: 50, beforeId: null, ct);
 
@@ -286,7 +287,7 @@ public class MessagesService : IMessagesService
         }
 
         var query = _db.Messages.AsNoTracking().Where(m => m.RoomId == room.Id);
-        return await MessageQueries.ProjectAsync(query, take: 30, beforeId, ct);
+        return await MessageQueries.ProjectAsync(_db, query, take: 30, beforeId, ct);
     }
 
     public async Task<(int Status, object Body)> DeleteAsync(long userId, long messageId, CancellationToken ct)
@@ -510,7 +511,7 @@ public class ProfileService : IProfileService
 internal static class MessageQueries
 {
     public static async Task<List<MessageDto>> ProjectAsync(
-        IQueryable<Message> query, int take, long? beforeId, CancellationToken ct)
+        AppDbContext db, IQueryable<Message> query, int take, long? beforeId, CancellationToken ct)
     {
         var q = query.AsNoTracking();
         if (beforeId is not null)
@@ -543,6 +544,40 @@ internal static class MessageQueries
             .ToListAsync(ct);
 
         list.Reverse(); // ascending, oldest -> newest
+
+        var messageIds = list.Select(m => m.Id).ToArray();
+        if (messageIds.Length == 0) return list;
+
+        var attachmentRows = await db.MessageAttachments
+            .Where(a => messageIds.Contains(a.MessageId))
+            .Select(a => new
+            {
+                a.MessageId,
+                a.Id,
+                Name = a.OriginalName,
+                Size = a.File.Size,
+                Mime = a.File.DetectedMime,
+                a.Kind,
+            })
+            .ToListAsync(ct);
+
+        var attachmentsByMessage = attachmentRows
+            .GroupBy(a => a.MessageId)
+            .ToDictionary(
+                g => g.Key,
+                g => g.Select(a => new AttachmentDto
+                {
+                    Id = a.Id,
+                    Name = a.Name,
+                    Size = a.Size,
+                    Mime = a.Mime,
+                    Kind = a.Kind,
+                }).ToList());
+
+        foreach (var message in list)
+            if (attachmentsByMessage.TryGetValue(message.Id, out var attachments))
+                message.Attachments = attachments;
+
         return list;
     }
 }

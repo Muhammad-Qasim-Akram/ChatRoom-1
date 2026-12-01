@@ -2,7 +2,9 @@ using ChatRoom.Api.Data;
 using ChatRoom.Api.Data.Entities;
 using ChatRoom.Api.Realtime;
 using ChatRoom.Api.Services;
+using ChatRoom.Api.Storage;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using Xunit;
 
 namespace ChatRoom.Tests;
@@ -28,7 +30,13 @@ public class RealtimeServiceTests
         db.Rooms.Add(room);
         await db.SaveChangesAsync();
 
-        return (new RealtimeService(db, new RoomAccessService(db), new WebSocketRoomConnectionManager()), db, a, b, room);
+        return (
+            new RealtimeService(
+                db,
+                new RoomAccessService(db),
+                new WebSocketRoomConnectionManager(),
+                Options.Create(new StorageOptions())),
+            db, a, b, room);
     }
 
     [Fact]
@@ -74,5 +82,21 @@ public class RealtimeServiceTests
 
         await svc.SetOnlineAsync(a, false, CancellationToken.None);
         Assert.False(await db.UserProfiles.Where(p => p.UserId == a.Id).Select(p => p.IsOnline).FirstAsync());
+    }
+
+    [Fact]
+    public async Task SaveMessage_RejectsTooManyAttachments()
+    {
+        var (svc, db, a, _, room) = await SeedAsync();
+        var attachments = Enumerable.Range(1, 11)
+            .Select(i => new IncomingAttachment(i, $"file-{i}.txt"))
+            .ToArray();
+
+        var frame = await svc.SaveMessageAsync(
+            a, room, "files", attachments, CancellationToken.None, "client-1");
+
+        Assert.Contains("\"type\":\"message_error\"", frame);
+        Assert.Contains("\"code\":\"too_many_attachments\"", frame);
+        Assert.Equal(0, await db.Messages.CountAsync());
     }
 }

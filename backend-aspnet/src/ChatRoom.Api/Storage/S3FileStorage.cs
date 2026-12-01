@@ -11,12 +11,14 @@ public class S3FileStorage : IFileStorage
 {
     private readonly IAmazonS3 _s3;
     private readonly StorageOptions _opt;
+    private readonly ILogger<S3FileStorage> _logger;
     private readonly SemaphoreSlim _bucketLock = new(1, 1);
     private bool _bucketEnsured;
 
-    public S3FileStorage(IOptions<StorageOptions> options)
+    public S3FileStorage(IOptions<StorageOptions> options, ILogger<S3FileStorage> logger)
     {
         _opt = options.Value;
+        _logger = logger;
 
         // Path-style addressing is required by MinIO (bucket in the path, not the host).
         var endpoint = !string.IsNullOrWhiteSpace(_opt.ServiceUrl) ? _opt.ServiceUrl : _opt.Endpoint;
@@ -54,9 +56,10 @@ public class S3FileStorage : IFileStorage
             {
                 await _s3.PutBucketAsync(new PutBucketRequest { BucketName = _opt.Bucket, UseClientRegion = true }, ct);
             }
-            catch
+            catch (AmazonS3Exception e) when (
+                e.ErrorCode is "NotImplemented" or "MethodNotAllowed" or "AccessDenied")
             {
-                // Provider doesn't support bucket probing (e.g. B2) — assume it exists.
+                _logger.LogWarning(e, "Could not probe bucket {Bucket}; continuing with configured storage", _opt.Bucket);
             }
             _bucketEnsured = true;
         }
@@ -156,10 +159,29 @@ public class S3FileStorage : IFileStorage
         return new PresignedDownload(_s3.GetPreSignedURL(req), _opt.DownloadTtlSeconds);
     }
 
+    public async Task<PresignedDownload> PresignInlineAsync(string key, string contentType, CancellationToken ct)
+    {
+        await EnsureBucketAsync(ct);
+        var req = new GetPreSignedUrlRequest
+        {
+            BucketName = _opt.Bucket,
+            Key = K(key),
+            Verb = HttpVerb.GET,
+            Expires = DateTime.UtcNow.AddSeconds(_opt.DownloadTtlSeconds),
+            ResponseHeaderOverrides = new ResponseHeaderOverrides
+            {
+                ContentDisposition = "inline",
+                ContentType = contentType,
+            },
+        };
+
+        return new PresignedDownload(_s3.GetPreSignedURL(req), _opt.DownloadTtlSeconds);
+    }
+
     public async Task DeleteAsync(string key, CancellationToken ct)
     {
         await EnsureBucketAsync(ct);
-        await _s3.DeleteObjectAsync(new DeleteObjectRequest { BucketName = _opt.Bucket, Key = key }, ct);
+        await _s3.DeleteObjectAsync(new DeleteObjectRequest { BucketName = _opt.Bucket, Key = K(key) }, ct);
     }
 
     public async Task<StorageObjectRef> OpenReadAsync(string key, CancellationToken ct)

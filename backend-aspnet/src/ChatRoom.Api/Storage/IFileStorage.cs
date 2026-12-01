@@ -19,6 +19,9 @@ public interface IFileStorage
     // Presigned GET url (short lived) that forces a download.
     Task<PresignedDownload> PresignDownloadAsync(string key, string downloadName, CancellationToken ct);
 
+    // Presigned GET url that renders a known-safe image inline.
+    Task<PresignedDownload> PresignInlineAsync(string key, string contentType, CancellationToken ct);
+
     // Permanently remove the object.
     Task DeleteAsync(string key, CancellationToken ct);
 

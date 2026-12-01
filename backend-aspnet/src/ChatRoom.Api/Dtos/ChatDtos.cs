@@ -30,6 +30,7 @@ public class MessageDto
     public string Content { get; set; } = "";
     public DateTime Timestamp { get; set; }
     public List<MessageReactionDto> Reactions { get; set; } = new();
+    public List<AttachmentDto> Attachments { get; set; } = new();
 }
 
 public class MessageReactionDto

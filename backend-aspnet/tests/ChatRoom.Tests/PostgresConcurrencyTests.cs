@@ -36,6 +36,10 @@ public class PostgresConcurrencyTests : IAsyncLifetime
     {
         Limits = new StorageOptions.LimitsOptions { MinHashSkipBytes = 0 },
     });
+    private readonly IOptions<JwtOptions> _jwt = Options.Create(new JwtOptions
+    {
+        SigningKey = "test-possession-key",
+    });
 
     private AppDbContext NewContext()
         => new(new DbContextOptionsBuilder<AppDbContext>().UseNpgsql(_conn).Options);
@@ -137,7 +141,7 @@ public class PostgresConcurrencyTests : IAsyncLifetime
     }
 
     private MessagesService NewMessages(AppDbContext db) => new(db, new RoomAccessService(db), _manager);
-    private FilesService NewFiles(AppDbContext db) => new(db, new RoomAccessService(db), _storage, _opts);
+    private FilesService NewFiles(AppDbContext db) => new(db, new RoomAccessService(db), _storage, _opts, _jwt);
 
     // Delete a message and a dedup /init on the same hash run at the same time.
     // Invariant: ref_count never goes negative, the file survives (dedup cleared

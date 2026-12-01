@@ -129,6 +129,45 @@ public class DedupTests
     }
 
     [Fact]
+    public async Task DedupHit_EmptyProofs_Rejected()
+    {
+        var f = MakeFactory();
+        try
+        {
+            var (client, roomId) = await SetupAsync(f);
+            var data = Encoding.ASCII.GetBytes(new string('c', 1000));
+            var sha = Sha256(data);
+            using (var db = f.CreateContext())
+            {
+                db.StoredFiles.Add(new StoredFile
+                {
+                    Sha256 = sha,
+                    Size = data.Length,
+                    DetectedMime = "application/octet-stream",
+                    StorageKey = "vk",
+                    Status = StoredFileStatus.Verified,
+                    RefCount = 0,
+                    CreatedAt = DateTime.UtcNow,
+                });
+                await db.SaveChangesAsync();
+            }
+            f.Storage.PutObject("vk", data);
+
+            var init = await (await client.PostAsJsonAsync("/api/files/init",
+                new { name = "a.bin", size = data.Length, mime = "application/octet-stream", room_id = roomId, sha256 = sha }))
+                .Content.ReadFromJsonAsync<JsonElement>();
+            var uploadId = init.GetProperty("upload_id").GetInt64();
+
+            var response = await client.PostAsJsonAsync($"/api/files/{uploadId}/possession", new { proofs = Array.Empty<object>() });
+
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            using var db2 = f.CreateContext();
+            Assert.Equal(FileUploadStatus.Pending, (await db2.FileUploads.FindAsync(uploadId))!.Status);
+        }
+        finally { ResetEnv(); f.Dispose(); }
+    }
+
+    [Fact]
     public async Task HashMismatch_Rejected_Deleted_NotReusable()
     {
         var f = MakeFactory();
