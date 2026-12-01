@@ -115,15 +115,16 @@ export default function ChatPage() {
     filesRef.current[key] = file;
     const controller = new AbortController();
     controllersRef.current[key] = controller;
-    setUploads(prev => [...prev, { key, name: file.name, progress: 0, status: 'uploading' }]);
+    setUploads(prev => [...prev, { key, name: file.name, progress: 0, status: 'checking' }]);
     try {
       const res = await uploadFile(
         file,
         slug,
-        (f) => setUploads(prev => prev.map(u => (u.key === key ? { ...u, progress: f } : u))),
+        (f) => setUploads(prev => prev.map(u => (u.key === key ? { ...u, progress: f, status: 'uploading' } : u))),
         controller.signal,
+        (f) => setUploads(prev => prev.map(u => (u.key === key ? { ...u, progress: f, status: 'checking' } : u))),
       );
-      setUploads(prev => prev.map(u => (u.key === key ? { ...u, progress: 1, status: 'done', uploadId: res.uploadId } : u)));
+      setUploads(prev => prev.map(u => (u.key === key ? { ...u, progress: 1, status: 'done', dedup: res.dedup, uploadId: res.uploadId } : u)));
       setPendingAttachments(prev => [...prev, { upload_id: res.uploadId, name: file.name }]);
     } catch (e) {
       if (e.message === 'aborted') {
@@ -289,6 +290,14 @@ export default function ChatPage() {
             {uploads.map(u => (
               <div key={u.key} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
                 <span style={{ minWidth: 120, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{u.name}</span>
+                {u.status === 'checking' && (
+                  <>
+                    <div style={{ flex: 1, height: 6, background: '#333', borderRadius: 3, overflow: 'hidden' }}>
+                      <div style={{ width: `${Math.round(u.progress * 100)}%`, height: '100%', background: '#fd8' }} />
+                    </div>
+                    <button onClick={() => cancelUpload(u.key)} style={chipBtn}>cancel</button>
+                  </>
+                )}
                 {u.status === 'uploading' && (
                   <>
                     <div style={{ flex: 1, height: 6, background: '#333', borderRadius: 3, overflow: 'hidden' }}>
@@ -297,7 +306,7 @@ export default function ChatPage() {
                     <button onClick={() => cancelUpload(u.key)} style={chipBtn}>cancel</button>
                   </>
                 )}
-                {u.status === 'done' && <span style={{ color: '#8fd' }}>ready</span>}
+                {u.status === 'done' && <span style={{ color: '#8fd' }}>{u.dedup ? 'Already on server, sent instantly' : 'ready'}</span>}
                 {u.status === 'error' && (
                   <>
                     <span style={{ color: '#f88' }}>{u.error}</span>

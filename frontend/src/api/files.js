@@ -1,4 +1,5 @@
 import api from './api';
+import { createSHA256 } from 'hash-wasm';
 
 // ---- file upload / download API ----
 // The browser uploads each part DIRECTLY to storage (presigned url); the API only
@@ -7,8 +8,35 @@ import api from './api';
 export const initFile = (data) => api.post('/files/init', data).then(r => r.data);
 export const getFileParts = (id) => api.get(`/files/${id}/parts`).then(r => r.data);
 export const completeFile = (id, parts) => api.post(`/files/${id}/complete`, { parts }).then(r => r.data);
-export const abortFile = (id) => api.post(`/files/${id}/abort`).then(r => r.data);
+export const abortFile = (id) => api.post(`/files/${id}/abort`, {}).then(r => r.data);
 export const getDownloadUrl = (id) => api.get(`/files/${id}/download`).then(r => r.data);
+
+// Files under this size skip hashing (and are never dedup targets). Keep in sync
+// with Storage:Limits:MinHashSkipBytes on the server (default 512 KB).
+const MIN_HASH = 512 * 1024;
+
+// SHA-256 of a small blob (used for the possession proof ranges).
+async function sha256Hex(blob) {
+  const h = await createSHA256();
+  h.init();
+  h.update(new Uint8Array(await blob.arrayBuffer()));
+  return h.digest('hex');
+}
+
+// Stream-hash a file in a Web Worker. onProgress(0..1).
+function hashFile(file, onProgress) {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL('../workers/hash.worker.js', import.meta.url));
+    worker.onmessage = (e) => {
+      const d = e.data;
+      if (d.type === 'progress') { onProgress && onProgress(d.progress); }
+      else if (d.type === 'done') { worker.terminate(); resolve(d.sha256); }
+      else if (d.type === 'error') { worker.terminate(); reject(new Error(d.error)); }
+    };
+    worker.onerror = () => { worker.terminate(); reject(new Error('hash worker error')); };
+    worker.postMessage({ file });
+  });
+}
 
 // PUT one part to a presigned url, retrying up to `attempts` times. Resolves with the ETag.
 function putPart(url, blob, attempts = 3) {
@@ -47,9 +75,29 @@ async function runPool(items, worker, concurrency = 3) {
 }
 
 // Upload a file (resumable, 8MB parts, 3 parallel, 3 retries).
-// onProgress(fraction 0..1). Throws if aborted (signal) or on failure.
-export async function uploadFile(file, roomId, onProgress, signal) {
-  const init = await initFile({ name: file.name, size: file.size, mime: file.type, room_id: roomId });
+// onProgress(fraction 0..1), onChecking(fraction 0..1) for the hash step.
+// Returns { uploadId, fileId, dedup }. Throws if aborted or on failure.
+export async function uploadFile(file, roomId, onProgress, signal, onChecking) {
+  // Phase 2: hash large files so the server can dedup.
+  let sha;
+  if (file.size >= MIN_HASH) {
+    sha = await hashFile(file, onChecking);
+    if (signal && signal.aborted) throw new Error('aborted');
+  }
+
+  const init = await initFile({ name: file.name, size: file.size, mime: file.type, room_id: roomId, sha256: sha });
+
+  // Dedup hit: prove possession of the challenged ranges, then it's ready to send.
+  if (init.dedup) {
+    const proofs = [];
+    for (const r of init.ranges) {
+      const hex = await sha256Hex(file.slice(r.offset, r.offset + r.length));
+      proofs.push({ offset: r.offset, length: r.length, sha256: hex });
+    }
+    await api.post(`/files/${init.upload_id}/possession`, { proofs });
+    return { uploadId: init.upload_id, fileId: init.file_id, dedup: true };
+  }
+
   const partSize = init.part_size;
   const partCount = Math.max(1, Math.ceil(file.size / partSize));
   const urlByPart = {};
@@ -85,5 +133,5 @@ export async function uploadFile(file, roomId, onProgress, signal) {
     .sort((a, b) => a.part_number - b.part_number);
 
   const doneResp = await completeFile(init.upload_id, parts);
-  return { uploadId: init.upload_id, fileId: doneResp.file_id, status: doneResp.status };
+  return { uploadId: init.upload_id, fileId: doneResp.file_id, status: doneResp.status, dedup: false };
 }
