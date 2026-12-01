@@ -23,6 +23,9 @@ public class Room
     // Unique (filtered to direct) so there is at most one direct room per pair.
     public string? PairKey { get; set; }
 
+    // "created_by": the user who created the room (only they can add members). Nullable for old rows.
+    public long? CreatedBy { get; set; }
+
     // Many-to-many with User via the Django join table "chat_room_members".
     public ICollection<User> Members { get; set; } = new List<User>();
     public ICollection<Message> Messages { get; set; } = new List<Message>();          // related_name='messages'

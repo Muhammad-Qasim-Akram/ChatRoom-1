@@ -28,9 +28,13 @@ public class RoomsController : ControllerBase
     [HttpPost]
     public async Task<ActionResult<RoomDto>> Create([FromBody] CreateRoomRequest req, CancellationToken ct)
     {
-        var room = await _rooms.CreateAsync(req.Name, UserId(User), ct);
+        var room = await _rooms.CreateAsync(UserId(User), req, ct);
         return StatusCode(StatusCodes.Status201Created, room);
     }
+
+    [HttpPost("{slug}/members")]
+    public async Task<ActionResult<RoomDto>> AddMembers(string slug, [FromBody] AddMembersRequest req, CancellationToken ct)
+        => Ok(await _rooms.AddMembersAsync(UserId(User), slug, req.Members ?? new(), ct));
 
     [HttpGet("{slug}")]
     public async Task<ActionResult<RoomDetailDto>> Detail(string slug, CancellationToken ct)

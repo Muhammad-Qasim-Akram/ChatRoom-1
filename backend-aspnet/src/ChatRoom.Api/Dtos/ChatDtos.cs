@@ -13,6 +13,7 @@ public class RoomDto
     public DateTime CreatedAt { get; set; }
     public int MessageCount { get; set; }   // "message_count"
     public int MembersCount { get; set; }   // "members_count"
+    public string Type { get; set; } = "public"; // "type": public | private | direct
 }
 
 public class RoomDetailDto : RoomDto
@@ -66,8 +67,25 @@ public class UserProfileDto
 
 public class CreateRoomRequest
 {
-    [Required]
-    public string Name { get; set; } = "";
+    // Name is required for normal rooms; optional for direct (a name is generated).
+    public string? Name { get; set; }
+
+    // "public" | "private". Missing => public (old callers keep working).
+    public string? Type { get; set; }
+
+    // Usernames to add. Exactly 1 other user => a direct room.
+    public List<string>? Members { get; set; }
+}
+
+public class AddMembersRequest
+{
+    public List<string>? Members { get; set; }
+}
+
+public class UserSearchResultDto
+{
+    public long Id { get; set; }
+    public string Username { get; set; } = "";
 }
 
 public class ReactRequest

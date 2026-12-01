@@ -69,6 +69,7 @@ public class RoomConfiguration : IEntityTypeConfiguration<Room>
         b.Property(r => r.CreatedAt).HasColumnName("created_at");
         b.Property(r => r.RoomType).HasColumnName("room_type").HasMaxLength(20).HasDefaultValue("public");
         b.Property(r => r.PairKey).HasColumnName("pair_key").HasMaxLength(64);
+        b.Property(r => r.CreatedBy).HasColumnName("created_by");
 
         b.HasIndex(r => r.Name).IsUnique();      // Django unique name
         b.HasIndex(r => r.Slug).IsUnique();      // Django unique slug
