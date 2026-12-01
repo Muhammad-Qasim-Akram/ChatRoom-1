@@ -67,6 +67,7 @@ builder.Services.AddScoped<ITokenService, TokenService>();
 builder.Services.AddScoped<IAuthService, AuthService>();
 
 // Chat services (rooms, messages, reactions, notifications, profile).
+builder.Services.AddScoped<IRoomAccessService, RoomAccessService>(); // single visibility check
 builder.Services.AddScoped<IRoomsService, RoomsService>();
 builder.Services.AddScoped<IMessagesService, MessagesService>();
 builder.Services.AddScoped<IReactionsService, ReactionsService>();

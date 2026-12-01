@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using ChatRoom.Api.Data;
 using ChatRoom.Api.Data.Entities;
+using ChatRoom.Api.Services;
 using Microsoft.EntityFrameworkCore;
 
 namespace ChatRoom.Api.Realtime;
@@ -18,6 +19,7 @@ public interface IRealtimeService
 public class RealtimeService : IRealtimeService
 {
     private readonly AppDbContext _db;
+    private readonly IRoomAccessService _access;
 
     // snake_case + the same timestamp format Django used (str(datetime) -> "YYYY-MM-DD HH:MM:SS+00:00").
     private static readonly JsonSerializerOptions JsonOpts = new()
@@ -25,7 +27,11 @@ public class RealtimeService : IRealtimeService
         PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
     };
 
-    public RealtimeService(AppDbContext db) => _db = db;
+    public RealtimeService(AppDbContext db, IRoomAccessService access)
+    {
+        _db = db;
+        _access = access;
+    }
 
     public async Task SetOnlineAsync(User user, bool online, CancellationToken ct)
     {
@@ -38,6 +44,9 @@ public class RealtimeService : IRealtimeService
 
     public async Task<string?> SaveMessageAsync(User user, Room room, string content, CancellationToken ct)
     {
+        // Defense in depth: even if a socket is open, a non-member cannot post.
+        if (!await _access.CanAccessAsync(user.Id, room.Id, ct)) return null;
+
         var message = new Message
         {
             RoomId = room.Id,
@@ -95,6 +104,9 @@ public class RealtimeService : IRealtimeService
                 action = "error",
             }, JsonOpts);
         }
+
+        // Non-members cannot react, even over an open socket.
+        if (!await _access.CanAccessAsync(user.Id, room.Id, ct)) return null;
 
         var existing = await _db.MessageReactions
             .FirstOrDefaultAsync(r => r.MessageId == messageId && r.UserId == user.Id && r.Emoji == emoji, ct);

@@ -1,6 +1,7 @@
 using ChatRoom.Api.Data;
 using ChatRoom.Api.Data.Entities;
 using ChatRoom.Api.Realtime;
+using ChatRoom.Api.Services;
 using Microsoft.EntityFrameworkCore;
 using Xunit;
 
@@ -27,7 +28,7 @@ public class RealtimeServiceTests
         db.Rooms.Add(room);
         await db.SaveChangesAsync();
 
-        return (new RealtimeService(db), db, a, b, room);
+        return (new RealtimeService(db, new RoomAccessService(db)), db, a, b, room);
     }
 
     [Fact]

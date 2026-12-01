@@ -53,9 +53,10 @@ public class ChatWebSocketMiddleware
             return;
         }
 
-        // 2) Verify the room exists (Django closed the socket otherwise).
-        var db = context.RequestServices.GetRequiredService<AppDbContext>();
-        var room = await db.Rooms.AsNoTracking().FirstOrDefaultAsync(r => r.Slug == slug);
+        // 2) Room must exist AND be visible to this user (private/direct => member only).
+        //    Non-members get 404 so the room's existence is not leaked.
+        var access = context.RequestServices.GetRequiredService<IRoomAccessService>();
+        var room = await access.GetAccessibleRoomBySlugAsync(user.Id, slug, CancellationToken.None);
         if (room is null)
         {
             context.Response.StatusCode = StatusCodes.Status404NotFound;

@@ -9,21 +9,28 @@ namespace ChatRoom.Api.Services;
 
 public interface IRoomsService
 {
-    Task<List<RoomDto>> ListAsync(CancellationToken ct);
+    Task<List<RoomDto>> ListAsync(long userId, CancellationToken ct);
     Task<RoomDto> CreateAsync(string name, long userId, CancellationToken ct);
-    Task<RoomDetailDto?> GetBySlugAsync(string slug, CancellationToken ct);
-    Task<string?> JoinAsync(string slug, long userId, CancellationToken ct); // null => room not found
+    Task<RoomDetailDto?> GetBySlugAsync(long userId, string slug, CancellationToken ct);
+    Task<string?> JoinAsync(long userId, string slug, CancellationToken ct); // null => room not found / not accessible
 }
 
 public class RoomsService : IRoomsService
 {
     private readonly AppDbContext _db;
-    public RoomsService(AppDbContext db) => _db = db;
-
-    public async Task<List<RoomDto>> ListAsync(CancellationToken ct)
+    private readonly IRoomAccessService _access;
+    public RoomsService(AppDbContext db, IRoomAccessService access)
     {
-        // ordering = ['name'] (Django Room.Meta). Counts computed inline.
+        _db = db;
+        _access = access;
+    }
+
+    public async Task<List<RoomDto>> ListAsync(long userId, CancellationToken ct)
+    {
+        // Only rooms the user may see: public OR the user is a member.
+        // (Direct/private rooms the user is not in are hidden.)
         return await _db.Rooms.AsNoTracking()
+            .Where(r => r.RoomType == RoomTypes.Public || r.Members.Any(u => u.Id == userId))
             .OrderBy(r => r.Name)
             .Select(r => new RoomDto
             {
@@ -54,6 +61,7 @@ public class RoomsService : IRoomsService
             Name = name,
             Slug = Slugify.SlugifyString(name), // RoomSerializer.create slugifies the name
             CreatedAt = DateTime.UtcNow,
+            RoomType = RoomTypes.Public,        // default; Phase 3 adds type/direct handling
         };
         room.Members.Add(user); // perform_create adds the creator to members
 
@@ -71,9 +79,10 @@ public class RoomsService : IRoomsService
         };
     }
 
-    public async Task<RoomDetailDto?> GetBySlugAsync(string slug, CancellationToken ct)
+    public async Task<RoomDetailDto?> GetBySlugAsync(long userId, string slug, CancellationToken ct)
     {
-        var room = await _db.Rooms.AsNoTracking().FirstOrDefaultAsync(r => r.Slug == slug, ct);
+        // Single visibility check: null => not found OR not allowed (controller -> 404).
+        var room = await _access.GetAccessibleRoomBySlugAsync(userId, slug, ct);
         if (room is null) return null;
 
         var recent = await MessageQueries.ProjectAsync(
@@ -95,15 +104,20 @@ public class RoomsService : IRoomsService
         };
     }
 
-    public async Task<string?> JoinAsync(string slug, long userId, CancellationToken ct)
+    public async Task<string?> JoinAsync(long userId, string slug, CancellationToken ct)
     {
-        var room = await _db.Rooms.FirstOrDefaultAsync(r => r.Slug == slug, ct);
-        if (room is null) return null; // controller -> 404 { error: "room not found" }
+        // Non-members of a private/direct room get null (=> 404) instead of joining.
+        var accessible = await _access.GetAccessibleRoomBySlugAsync(userId, slug, ct);
+        if (accessible is null) return null;
+
+        // Load a TRACKED copy (the access service used AsNoTracking) so the M2M add persists.
+        var room = await _db.Rooms.FirstOrDefaultAsync(r => r.Id == accessible.Id, ct)
+            ?? throw new ApiErrorException(StatusCodes.Status404NotFound, "room not found");
 
         var user = await _db.Users.FirstOrDefaultAsync(u => u.Id == userId, ct)
             ?? throw new UnauthorizedException("User not found");
 
-        // members.add(...) is idempotent in Django (M2M set add).
+        // members.add(...) is idempotent (M2M set add).
         var alreadyMember = await _db.Rooms.AsNoTracking()
             .AnyAsync(r => r.Id == room.Id && r.Members.Any(u => u.Id == userId), ct);
         if (!alreadyMember)
@@ -112,7 +126,7 @@ public class RoomsService : IRoomsService
             await _db.SaveChangesAsync(ct);
         }
 
-        return $"joined {room.Name}"; // matches JoinRoomView message
+        return $"joined {room.Name}";
     }
 }
 
@@ -120,20 +134,33 @@ public class RoomsService : IRoomsService
 
 public interface IMessagesService
 {
-    Task<List<MessageDto>> ListAsync(string slug, long? beforeId, CancellationToken ct);
+    Task<List<MessageDto>> ListAsync(long userId, string slug, long? beforeId, CancellationToken ct);
 }
 
 public class MessagesService : IMessagesService
 {
     private readonly AppDbContext _db;
-    public MessagesService(AppDbContext db) => _db = db;
-
-    public Task<List<MessageDto>> ListAsync(string slug, long? beforeId, CancellationToken ct)
+    private readonly IRoomAccessService _access;
+    public MessagesService(AppDbContext db, IRoomAccessService access)
     {
-        // Filter by room slug; Django orders by -timestamp, applies id < before, takes 30,
-        // then reverses to ascending. MessageQueries does exactly that.
-        var query = _db.Messages.AsNoTracking().Where(m => m.Room.Slug == slug);
-        return MessageQueries.ProjectAsync(query, take: 30, beforeId, ct);
+        _db = db;
+        _access = access;
+    }
+
+    public async Task<List<MessageDto>> ListAsync(long userId, string slug, long? beforeId, CancellationToken ct)
+    {
+        var room = await _access.GetAccessibleRoomBySlugAsync(userId, slug, ct);
+        if (room is null)
+        {
+            // Keep Django's behavior for an unknown slug (empty list), but hide existing
+            // private/direct rooms behind a 404.
+            var exists = await _db.Rooms.AsNoTracking().AnyAsync(r => r.Slug == slug, ct);
+            if (exists) throw new ApiErrorException(StatusCodes.Status404NotFound, "Not found.");
+            return new List<MessageDto>();
+        }
+
+        var query = _db.Messages.AsNoTracking().Where(m => m.RoomId == room.Id);
+        return await MessageQueries.ProjectAsync(query, take: 30, beforeId, ct);
     }
 }
 
@@ -141,14 +168,18 @@ public class MessagesService : IMessagesService
 
 public interface IReactionsService
 {
-    // Returns (statusCode, body) so the controller can emit 201 (added) or 200 (removed).
     Task<(int Status, object Body)> ToggleAsync(long messageId, long userId, string? emoji, CancellationToken ct);
 }
 
 public class ReactionsService : IReactionsService
 {
     private readonly AppDbContext _db;
-    public ReactionsService(AppDbContext db) => _db = db;
+    private readonly IRoomAccessService _access;
+    public ReactionsService(AppDbContext db, IRoomAccessService access)
+    {
+        _db = db;
+        _access = access;
+    }
 
     public async Task<(int Status, object Body)> ToggleAsync(long messageId, long userId, string? emoji, CancellationToken ct)
     {
@@ -159,7 +190,10 @@ public class ReactionsService : IReactionsService
         if (message is null)
             throw new ApiErrorException(StatusCodes.Status404NotFound, "message not found");
 
-        // get_or_create + delete-if-exists == toggle.
+        // Must be able to access the message's room (private/direct => member only).
+        if (!await _access.CanAccessAsync(userId, message.RoomId, ct))
+            throw new ApiErrorException(StatusCodes.Status404NotFound, "message not found");
+
         var existing = await _db.MessageReactions
             .FirstOrDefaultAsync(r => r.MessageId == messageId && r.UserId == userId && r.Emoji == emoji, ct);
 
@@ -207,11 +241,18 @@ public class NotificationsService : INotificationsService
     private readonly AppDbContext _db;
     public NotificationsService(AppDbContext db) => _db = db;
 
+    // A notification is only visible if its room is accessible to the user
+    // (null room => legacy notification, always visible to its recipient).
+    // This predicate is translatable to SQL so it runs in the database.
+    private static IQueryable<Notification> Accessible(IQueryable<Notification> q, long userId) =>
+        q.Where(n => n.Room == null
+                  || n.Room.RoomType == RoomTypes.Public
+                  || n.Room.Members.Any(u => u.Id == userId));
+
     public async Task<List<NotificationDto>> ListUnreadAsync(long userId, CancellationToken ct)
     {
-        // recipient = user, is_read = false, ordering = ['-created_at'].
-        return await _db.Notifications.AsNoTracking()
-            .Where(n => n.RecipientId == userId && !n.IsRead)
+        return await Accessible(_db.Notifications.AsNoTracking()
+            .Where(n => n.RecipientId == userId && !n.IsRead), userId)
             .OrderByDescending(n => n.CreatedAt)
             .Select(n => new NotificationDto
             {
@@ -228,14 +269,14 @@ public class NotificationsService : INotificationsService
 
     public async Task MarkAllReadAsync(long userId, CancellationToken ct)
     {
-        // Single UPDATE ... SET is_read = true (Django .update(is_read=True)).
         await _db.Notifications
             .Where(n => n.RecipientId == userId && !n.IsRead)
             .ExecuteUpdateAsync(s => s.SetProperty(n => n.IsRead, true), ct);
     }
 
     public Task<int> UnreadCountAsync(long userId, CancellationToken ct)
-        => _db.Notifications.CountAsync(n => n.RecipientId == userId && !n.IsRead, ct);
+        => Accessible(_db.Notifications.Where(n => n.RecipientId == userId && !n.IsRead), userId)
+            .CountAsync(ct);
 }
 
 // ============================ PROFILE ============================
@@ -266,14 +307,12 @@ public class ProfileService : IProfileService
             .FirstOrDefaultAsync(p => p.User.Username == username, ct);
         if (p is null) return null;
 
-        // Only the owner may edit (UserProfileView.update -> 403 "not your profile").
         if (p.UserId != userId)
             throw new ApiErrorException(StatusCodes.Status403Forbidden, "not your profile");
 
-        // PATCH/PUT semantics: only apply provided fields.
         if (req.Bio is not null) p.Bio = req.Bio;
         if (req.AvatarUrl is not null) p.AvatarUrl = req.AvatarUrl;
-        p.LastSeen = DateTime.UtcNow; // auto_now
+        p.LastSeen = DateTime.UtcNow;
 
         await _db.SaveChangesAsync(ct);
         return Map(p);
@@ -292,7 +331,6 @@ public class ProfileService : IProfileService
 
 // Shared projection that reproduces Django's message-history logic:
 //   order by -timestamp, filter id < before, take N, then reverse to ascending.
-// Used by both the room-detail view (last 50) and the messages endpoint (last 30).
 internal static class MessageQueries
 {
     public static async Task<List<MessageDto>> ProjectAsync(
@@ -328,7 +366,7 @@ internal static class MessageQueries
             })
             .ToListAsync(ct);
 
-        list.Reverse(); // ascending, oldest -> newest (matches reversed(list(queryset)))
+        list.Reverse(); // ascending, oldest -> newest
         return list;
     }
 }

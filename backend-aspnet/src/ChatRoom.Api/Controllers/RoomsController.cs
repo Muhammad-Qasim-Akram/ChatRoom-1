@@ -23,7 +23,7 @@ public class RoomsController : ControllerBase
 
     [HttpGet]
     public async Task<ActionResult<List<RoomDto>>> List(CancellationToken ct)
-        => Ok(await _rooms.ListAsync(ct));
+        => Ok(await _rooms.ListAsync(UserId(User), ct));
 
     [HttpPost]
     public async Task<ActionResult<RoomDto>> Create([FromBody] CreateRoomRequest req, CancellationToken ct)
@@ -35,14 +35,14 @@ public class RoomsController : ControllerBase
     [HttpGet("{slug}")]
     public async Task<ActionResult<RoomDetailDto>> Detail(string slug, CancellationToken ct)
     {
-        var room = await _rooms.GetBySlugAsync(slug, ct);
+        var room = await _rooms.GetBySlugAsync(UserId(User), slug, ct);
         return room is null ? NotFound(new { detail = "Not found." }) : Ok(room);
     }
 
     [HttpPost("{slug}/join")]
     public async Task<IActionResult> Join(string slug, CancellationToken ct)
     {
-        var message = await _rooms.JoinAsync(slug, UserId(User), ct);
+        var message = await _rooms.JoinAsync(UserId(User), slug, ct);
         return message is null
             ? NotFound(new { error = "room not found" })
             : Ok(new { message });
@@ -50,5 +50,5 @@ public class RoomsController : ControllerBase
 
     [HttpGet("{slug}/messages")]
     public async Task<ActionResult<List<MessageDto>>> Messages(string slug, [FromQuery] long? before, CancellationToken ct)
-        => Ok(await _messages.ListAsync(slug, before, ct));
+        => Ok(await _messages.ListAsync(UserId(User), slug, before, ct));
 }
