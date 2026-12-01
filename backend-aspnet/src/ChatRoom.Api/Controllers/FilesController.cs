@@ -48,4 +48,8 @@ public class FilesController : ControllerBase
     [HttpGet("{id:long}/download")]
     public async Task<ActionResult<DownloadResponse>> Download(long id, CancellationToken ct)
         => Ok(await _files.DownloadAsync(UserId(User), id, ct));
+
+    [HttpGet("{id:long}/thumbnail")]
+    public async Task<ActionResult<DownloadResponse>> Thumbnail(long id, CancellationToken ct)
+        => Ok(await _files.ThumbnailAsync(UserId(User), id, ct));
 }

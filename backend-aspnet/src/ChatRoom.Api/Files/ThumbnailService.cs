@@ -39,7 +39,7 @@ public class ThumbnailService : IThumbnailService
         if (codec is null) return null;
 
         // Animated images (multi-frame) are skipped.
-        if (codec.FramesToDecode > 1) return null;
+        if (codec.FrameCount > 1) return null;
 
         var w = codec.Info.Width;
         var h = codec.Info.Height;
