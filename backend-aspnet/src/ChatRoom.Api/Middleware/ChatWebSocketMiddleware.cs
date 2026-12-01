@@ -126,8 +126,14 @@ public class ChatWebSocketMiddleware
                     {
                         foreach (var el in arr.EnumerateArray())
                         {
-                            var uploadId = el.TryGetProperty("upload_id", out var u) && long.TryParse(u.GetString(), out var uid) ? uid : 0;
-                            var name = el.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
+                            // upload_id may arrive as a JSON string or number; accept both.
+                            var uploadId = 0L;
+                            if (el.TryGetProperty("upload_id", out var u))
+                            {
+                                if (u.ValueKind == JsonValueKind.String && long.TryParse(u.GetString(), out var uid)) uploadId = uid;
+                                else if (u.ValueKind == JsonValueKind.Number && u.TryGetInt64(out var nid)) uploadId = nid;
+                            }
+                            var name = el.TryGetProperty("name", out var n) && n.ValueKind == JsonValueKind.String ? n.GetString() ?? "" : "";
                             if (uploadId > 0) attachments.Add(new IncomingAttachment(uploadId, name));
                         }
                     }

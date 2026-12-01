@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Net.WebSockets;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using ChatRoom.Api.BackgroundServices;
@@ -215,45 +216,60 @@ public class FileSharingTests : IAsyncLifetime
     }
 
 [Fact]
-    public async Task Ws_MessageWithAttachment_IncrementsRefCount_AndFrameHasAttachments()
+    public async Task Ws_RealSocket_Attachments_MessageDeleted_AttachmentRemoved()
     {
-        // Service-level test of the WS send path (SaveMessageAsync) using the in-memory DB.
-        var (db, _) = await TestDb.NewAsync();
+        var (aliceTok, _, _) = await RegAsync("alice");
+        var alice = await AuthedAsync(aliceTok);
+        var room = await (await alice.PostAsJsonAsync("/api/chat/rooms/", new { name = "G" })).Content.ReadFromJsonAsync<JsonElement>();
+        var roomId = room.GetProperty("id").GetInt64();
+        var slug = room.GetProperty("slug").GetString()!;
 
-        var alice = new User { Username = "alice", Password = "x", DateJoined = DateTime.UtcNow };
-        db.Users.Add(alice);
-        await db.SaveChangesAsync();
+        // Upload a valid PNG but LIE about its hash so verification rejects it later.
+        var claimed = Convert.ToHexString(SHA256.HashData(Encoding.ASCII.GetBytes("different"))).ToLowerInvariant();
+        var init = await (await alice.PostAsJsonAsync("/api/files/init",
+            new { name = "a.png", size = PngBytes.Length, mime = "image/png", room_id = roomId, sha256 = claimed }))
+            .Content.ReadFromJsonAsync<JsonElement>();
+        var uploadId = init.GetProperty("upload_id").GetInt64();
+        _factory.Storage.PutPart(_factory.Storage.LastKey!, 1, PngBytes);
+        var complete = await (await alice.PostAsJsonAsync($"/api/files/{uploadId}/complete",
+            new { parts = new[] { new { part_number = 1, etag = "e" } } })).Content.ReadFromJsonAsync<JsonElement>();
+        var fileId = complete.GetProperty("file_id").GetInt64();
 
-        var room = new Room { Name = "G", Slug = "g", CreatedAt = DateTime.UtcNow, RoomType = RoomTypes.Public };
-        room.Members.Add(alice);
-        db.Rooms.Add(room);
-        await db.SaveChangesAsync();
+        // Real WebSocket via TestServer.
+        var path = $"/ws/chat/{slug}/?token={Uri.EscapeDataString(aliceTok)}";
+        using var socket = await TestWebSocket.ConnectAsync(_factory.Server, path);
 
-        var stored = new StoredFile
+        // 1) message frame with attachments.
+        await TestWebSocket.SendAsync(socket, JsonSerializer.Serialize(new
         {
-            Sha256 = "", Size = 5, DetectedMime = "image/png", StorageKey = "k",
-            Status = StoredFileStatus.Pending, RefCount = 0, CreatedAt = DateTime.UtcNow,
-        };
-        db.StoredFiles.Add(stored);
-        await db.SaveChangesAsync();
+            type = "message",
+            message = "hi",
+            attachments = new[] { new { upload_id = uploadId, name = "a.png" } },
+        }));
+        var msgFrame = await TestWebSocket.ReceiveTypeAsync(socket, "message");
+        var atts = msgFrame.GetProperty("attachments");
+        Assert.Equal(1, atts.GetArrayLength());
+        Assert.Equal("a.png", atts[0].GetProperty("name").GetString());
+        var messageId = msgFrame.GetProperty("message_id").GetInt64();
+        var attachmentId = atts[0].GetProperty("id").GetInt64();
 
-        var upload = new FileUpload
+        using (var db = _factory.CreateContext())
+            Assert.Equal(1, (await db.StoredFiles.AsNoTracking().FirstOrDefaultAsync(f => f.Id == fileId))!.RefCount);
+
+        // 2) attachment_removed frame after verification rejects the file.
+        using (var scope = _factory.Services.CreateScope())
         {
-            UserId = alice.Id, RoomId = room.Id, StorageKey = "k", OriginalName = "ok.png",
-            Size = 5, DetectedMime = "image/png", Status = FileUploadStatus.Completed,
-            FileId = stored.Id, CreatedAt = DateTime.UtcNow,
-        };
-        db.FileUploads.Add(upload);
-        await db.SaveChangesAsync();
+            var verify = scope.ServiceProvider.GetServices<IHostedService>().OfType<FileVerificationService>().First();
+            await verify.RunOnceAsync(CancellationToken.None);
+        }
+        var removed = await TestWebSocket.ReceiveTypeAsync(socket, "attachment_removed");
+        Assert.Equal(attachmentId, removed.GetProperty("attachment_id").GetInt64());
 
-        var svc = new RealtimeService(db, new RoomAccessService(db), new WebSocketRoomConnectionManager());
-        var frame = await svc.SaveMessageAsync(alice, room, "hi",
-            new[] { new IncomingAttachment(upload.Id, "ok.png") }, CancellationToken.None);
-
-        Assert.NotNull(frame);
-        Assert.Contains("\"attachments\":[", frame);
-        Assert.Contains("ok.png", frame);
-        Assert.Equal(1, (await db.StoredFiles.AsNoTracking().FirstOrDefaultAsync(f => f.Id == stored.Id))!.RefCount);
+        // 3) message_deleted frame after the sender deletes the message.
+        var del = await alice.DeleteAsync($"/api/chat/messages/{messageId}");
+        Assert.Equal(HttpStatusCode.OK, del.StatusCode);
+        var deleted = await TestWebSocket.ReceiveTypeAsync(socket, "message_deleted");
+        Assert.Equal(messageId, deleted.GetProperty("message_id").GetInt64());
     }
 
     [Fact]
@@ -269,10 +285,11 @@ public class FileSharingTests : IAsyncLifetime
                 UserId = userId, RoomId = roomId, StorageKey = "k1", Size = 5,
                 Status = FileUploadStatus.Pending, CreatedAt = DateTime.UtcNow.AddHours(-25),
             });
-            db.StoredFiles.Add(new StoredFile
+db.StoredFiles.Add(new StoredFile
             {
                 Sha256 = "abc", Size = 5, DetectedMime = "image/png", StorageKey = "k2",
-                Status = StoredFileStatus.Pending, RefCount = 0, CreatedAt = DateTime.UtcNow.AddHours(-25),
+                Status = StoredFileStatus.Pending, RefCount = 0,
+                ZeroSince = DateTime.UtcNow.AddHours(-25), CreatedAt = DateTime.UtcNow.AddHours(-25),
             });
             await db.SaveChangesAsync();
         }

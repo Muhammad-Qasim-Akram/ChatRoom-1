@@ -167,13 +167,14 @@ public class RoomTypesTests : IAsyncLifetime
             .Content.ReadFromJsonAsync<JsonElement>();
         var slug = Str(created, "slug")!;
 
-        var wsBase = _factory.Server.BaseAddress.ToString().Replace("http://", "ws://");
-        var uri = new Uri($"{wsBase}ws/chat/{slug}/?token={Uri.EscapeDataString(carolTok)}");
-
-        using var socket = new ClientWebSocket();
-        var connect = socket.ConnectAsync(uri, CancellationToken.None);
-        // Non-member must NOT get an open socket (server returns 404 before accepting).
-        await Assert.ThrowsAnyAsync<Exception>(() => connect.WaitAsync(TimeSpan.FromSeconds(5)));
-        Assert.NotEqual(WebSocketState.Open, socket.State);
+        // Real WebSocket connection through TestServer (no TCP). The server returns 404
+        // before accepting the socket, so ConnectAsync must fail and the socket stays closed.
+        var path = $"/ws/chat/{slug}/?token={Uri.EscapeDataString(carolTok)}";
+        WebSocket? socket = null;
+        await Assert.ThrowsAnyAsync<Exception>(async () =>
+        {
+            socket = await TestWebSocket.ConnectAsync(_factory.Server, path);
+        });
+        Assert.True(socket is null || socket.State != WebSocketState.Open);
     }
 }
