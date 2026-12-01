@@ -156,12 +156,12 @@ public class S3FileStorage : IFileStorage
     public async Task<byte[]> ReadRangeAsync(string key, long offset, int length, CancellationToken ct)
     {
         await EnsureBucketAsync(ct);
-        // S3 ranged GET: bytes=offset-(offset+length-1).
+        // S3 ranged GET via ByteRange (start..end inclusive).
         var resp = await _s3.GetObjectAsync(new GetObjectRequest
         {
             BucketName = _opt.Bucket,
             Key = key,
-            Range = $"bytes={offset}-{offset + length - 1}",
+            ByteRange = new ByteRange(offset, offset + length - 1),
         }, ct);
 
         using var ms = new MemoryStream();
