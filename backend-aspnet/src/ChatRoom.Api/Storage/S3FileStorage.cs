@@ -25,7 +25,6 @@ public class S3FileStorage : IFileStorage
             ServiceURL = endpoint,
             ForcePathStyle = true,
         };
-
         _s3 = new AmazonS3Client(_opt.AccessKey, _opt.SecretKey, config);
     }
 
