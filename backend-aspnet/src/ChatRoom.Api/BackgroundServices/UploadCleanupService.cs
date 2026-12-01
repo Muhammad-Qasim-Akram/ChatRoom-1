@@ -30,7 +30,7 @@ public class UploadCleanupService : BackgroundService
 
         while (!stoppingToken.IsCancellationRequested)
         {
-            try { await RunOnceAsync(stoppingToken); }
+            try { await CleanupOnceAsync(stoppingToken); }
             catch (OperationCanceledException) { break; }
             catch (Exception ex) { _logger.LogError(ex, "Upload cleanup pass failed"); }
 
@@ -39,7 +39,8 @@ public class UploadCleanupService : BackgroundService
         }
     }
 
-    private async Task RunOnceAsync(CancellationToken ct)
+    // Public so tests can run a single pass deterministically.
+    public async Task CleanupOnceAsync(CancellationToken ct)
     {
         using var scope = _scopeFactory.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();

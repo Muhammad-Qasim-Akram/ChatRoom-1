@@ -1,5 +1,6 @@
 using System.Data.Common;
 using ChatRoom.Api.Data;
+using ChatRoom.Api.Storage;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Data.Sqlite;
@@ -18,6 +19,10 @@ namespace ChatRoom.Tests;
 public class CustomWebApplicationFactory : WebApplicationFactory<Program>
 {
     private readonly DbConnection _connection;
+    private readonly FakeFileStorage _storage = new();
+
+    // Test access to the fake storage (e.g. to push uploaded part bytes).
+    public FakeFileStorage Storage => _storage;
 
     public CustomWebApplicationFactory()
     {
@@ -44,6 +49,11 @@ public class CustomWebApplicationFactory : WebApplicationFactory<Program>
             foreach (var d in toRemove) services.Remove(d);
 
             services.AddDbContext<AppDbContext>(o => o.UseSqlite(_connection));
+
+            // Swap the real S3 storage for the in-memory fake.
+            var storage = services.Where(d => d.ServiceType == typeof(IFileStorage)).ToList();
+            foreach (var d in storage) services.Remove(d);
+            services.AddSingleton<IFileStorage>(_storage);
         });
     }
 

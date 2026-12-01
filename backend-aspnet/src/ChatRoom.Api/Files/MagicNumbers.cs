@@ -43,14 +43,18 @@ public static class MagicNumbers
         return BlockedExtensions.Contains(ext);
     }
 
-    // True when both the claimed and detected types are concrete images but differ.
-    // (Browsers send generic "image/*" sometimes; only a real mismatch is rejected.)
+    // True when the browser claimed a concrete image type but the real bytes are something
+    // else (e.g. a text file renamed .png). "image/*" or a generic claim is not a mismatch.
     public static bool IsImageMismatch(string claimed, string detected)
     {
         if (string.IsNullOrEmpty(claimed)) return false;
-        var claimedIsImage = claimed.StartsWith("image/", StringComparison.OrdinalIgnoreCase) && !claimed.EndsWith("/*", StringComparison.OrdinalIgnoreCase);
-        var detectedIsImage = detected.StartsWith("image/", StringComparison.OrdinalIgnoreCase);
-        return claimedIsImage && detectedIsImage &&
-               !string.Equals(claimed, detected, StringComparison.OrdinalIgnoreCase);
+        // Normalize the common "image/jpg" typo to "image/jpeg".
+        if (claimed.Equals("image/jpg", StringComparison.OrdinalIgnoreCase)) claimed = "image/jpeg";
+
+        var claimedIsImage = claimed.StartsWith("image/", StringComparison.OrdinalIgnoreCase)
+                             && !claimed.EndsWith("/*", StringComparison.OrdinalIgnoreCase);
+        if (!claimedIsImage) return false;
+
+        return !string.Equals(claimed, detected, StringComparison.OrdinalIgnoreCase);
     }
 }
