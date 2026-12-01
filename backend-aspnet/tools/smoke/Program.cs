@@ -313,10 +313,9 @@ async Task<string> PutPart(int number, byte[] bytes)
 
 async Task ProbeCors(string label, string url, string method)
 {
-    // Strip the presigned query: a browser preflight (OPTIONS) is unsigned, and B2
-    // rejects an OPTIONS carrying a PUT/GET signature before CORS is applied.
-    var unsigned = url.Contains('?') ? url[..url.IndexOf('?')] : url;
-    using var req = new HttpRequestMessage(HttpMethod.Options, unsigned);
+    // Probe the presigned URL exactly as a browser preflight would (Origin + ACRM).
+    // The URL itself is never printed.
+    using var req = new HttpRequestMessage(HttpMethod.Options, url);
     req.Headers.TryAddWithoutValidation("Origin", origin);
     req.Headers.TryAddWithoutValidation("Access-Control-Request-Method", method);
     req.Headers.TryAddWithoutValidation("Access-Control-Request-Headers", "*");
@@ -324,11 +323,16 @@ async Task ProbeCors(string label, string url, string method)
     var acao = resp.Headers.TryGetValues("Access-Control-Allow-Origin", out var o) ? o.FirstOrDefault() : null;
     var acam = resp.Headers.TryGetValues("Access-Control-Allow-Methods", out var m) ? m.FirstOrDefault() : null;
     var acah = resp.Headers.TryGetValues("Access-Control-Allow-Headers", out var h) ? h.FirstOrDefault() : null;
-    Console.WriteLine($"  {label}: status={(int)resp.StatusCode} ACAO={acao ?? "<missing>"} ACAM={acam ?? "<missing>"} ACAH={acah ?? "<missing>"}");
+    var aceh = resp.Headers.TryGetValues("Access-Control-Expose-Headers", out var eh) ? eh.FirstOrDefault() : null;
+    Console.WriteLine($"  {label}: status={(int)resp.StatusCode}");
+    Console.WriteLine($"    Access-Control-Allow-Origin:  {acao ?? "<missing>"}");
+    Console.WriteLine($"    Access-Control-Allow-Methods: {acam ?? "<missing>"}");
+    Console.WriteLine($"    Access-Control-Allow-Headers: {acah ?? "<missing>"}");
+    Console.WriteLine($"    Access-Control-Expose-Headers:{aceh ?? "<missing>"}");
     if (acao != origin)
-        Console.Error.WriteLine($"  CORS: {label} missing/incorrect Access-Control-Allow-Origin (got {acao ?? "<missing>"}); allowed origin is {origin} only — do NOT widen.");
-    if (acam is null) Console.Error.WriteLine($"  CORS: {label} missing Access-Control-Allow-Methods (needs {method}).");
-    if (acah is null) Console.Error.WriteLine($"  CORS: {label} missing Access-Control-Allow-Headers.");
+        Console.Error.WriteLine($"  CORS FAIL: {label} Access-Control-Allow-Origin missing/incorrect (got {acao ?? "<missing>"}); allowed origin is {origin} only — do NOT widen.");
+    if (acam is null) Console.Error.WriteLine($"  CORS FAIL: {label} missing Access-Control-Allow-Methods (needs {method}).");
+    if (acah is null) Console.Error.WriteLine($"  CORS FAIL: {label} missing Access-Control-Allow-Headers.");
 }
 
 async Task CleanupAsync()
@@ -342,6 +346,34 @@ async Task CleanupAsync()
             ForcePathStyle = true,
         };
         using var s3 = new AmazonS3Client(accessKey, secretKey, cfg);
+
+        // Abort leftover in-flight multipart uploads under the test prefix.
+        try
+        {
+            var mpu = await s3.ListMultipartUploadsAsync(new ListMultipartUploadsRequest { BucketName = bucket, Prefix = prefix });
+            // The reduced SDK response exposes the collection only via reflection.
+            var uploadsProp = mpu.GetType().GetProperty("Uploads");
+            var items = uploadsProp?.GetValue(mpu) as System.Collections.IEnumerable;
+            var aborted = 0;
+            if (items != null)
+            {
+                foreach (var it in items)
+                {
+                    var t = it.GetType();
+                    var key = t.GetProperty("Key")?.GetValue(it) as string;
+                    var uid = t.GetProperty("UploadId")?.GetValue(it) as string;
+                    if (key is null || uid is null) continue;
+                    await s3.AbortMultipartUploadAsync(new AbortMultipartUploadRequest { BucketName = bucket, Key = key, UploadId = uid });
+                    aborted++;
+                }
+            }
+            Console.WriteLine($"  aborted {aborted} in-flight multipart upload(s) under prefix");
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"  multipart abort FAILED (app key may lack s3_abort or ListMultipartUploads): {ex.GetType().Name}: {ex.Message}");
+        }
+
         var list = await s3.ListObjectsV2Async(new ListObjectsV2Request { BucketName = bucket, Prefix = prefix });
         var keys = list.S3Objects.Select(o => o.Key).ToList();
         Console.WriteLine($"  {keys.Count} object(s) under {prefix}");
