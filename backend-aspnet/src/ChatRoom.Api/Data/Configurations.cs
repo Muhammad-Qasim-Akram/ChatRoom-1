@@ -67,9 +67,18 @@ public class RoomConfiguration : IEntityTypeConfiguration<Room>
         b.Property(r => r.Name).HasColumnName("name").HasMaxLength(100);
         b.Property(r => r.Slug).HasColumnName("slug").HasMaxLength(50);
         b.Property(r => r.CreatedAt).HasColumnName("created_at");
+        b.Property(r => r.RoomType).HasColumnName("room_type").HasMaxLength(20).HasDefaultValue("public");
+        b.Property(r => r.PairKey).HasColumnName("pair_key").HasMaxLength(64);
 
         b.HasIndex(r => r.Name).IsUnique();      // Django unique name
         b.HasIndex(r => r.Slug).IsUnique();      // Django unique slug
+
+        // Only one direct room per pair: unique on pair_key, but ONLY for direct rows.
+        // The filter means the many non-direct rows (pair_key = null) are ignored.
+        b.HasIndex(r => r.PairKey)
+            .IsUnique()
+            .HasFilter("room_type = 'direct'")
+            .HasDatabaseName("IX_chat_room_pair_key_direct");
 
         // Many-to-many Room <-> User via Django's join table "chat_room_members".
         b.HasMany(r => r.Members)

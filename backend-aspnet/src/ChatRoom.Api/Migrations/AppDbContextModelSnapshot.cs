@@ -217,6 +217,19 @@ namespace ChatRoom.Api.Migrations
                         .HasColumnType("character varying(100)")
                         .HasColumnName("name");
 
+                    b.Property<string>("PairKey")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("pair_key");
+
+                    b.Property<string>("RoomType")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasDefaultValue("public")
+                        .HasColumnName("room_type");
+
                     b.Property<string>("Slug")
                         .IsRequired()
                         .HasMaxLength(50)
@@ -227,6 +240,11 @@ namespace ChatRoom.Api.Migrations
 
                     b.HasIndex("Name")
                         .IsUnique();
+
+                    b.HasIndex("PairKey")
+                        .IsUnique()
+                        .HasDatabaseName("IX_chat_room_pair_key_direct")
+                        .HasFilter("room_type = 'direct'");
 
                     b.HasIndex("Slug")
                         .IsUnique();
