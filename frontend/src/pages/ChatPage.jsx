@@ -2,9 +2,11 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { getRoom } from '../api/chat';
+import { uploadFile, abortFile, getDownloadUrl } from '../api/files';
 import './ChatPage.css';
 
 const EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🔥'];
+const INLINE_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
 
 export default function ChatPage() {
   const { slug } = useParams();
@@ -18,9 +20,18 @@ export default function ChatPage() {
   const [statusText, setStatusText] = useState('connecting...');
   const [activeReactionMenu, setActiveReactionMenu] = useState(null);
 
+  // file sharing state
+  const [uploads, setUploads] = useState([]); // {key,name,progress,status,error,uploadId}
+  const [pendingAttachments, setPendingAttachments] = useState([]); // {upload_id,name}
+  const [dragging, setDragging] = useState(false);
+
   const wsRef = useRef(null);
   const bottomRef = useRef(null);
   const inputRef = useRef(null);
+  const attachInputRef = useRef(null);
+  const uploadKeyRef = useRef(0);
+  const filesRef = useRef({}); // key -> File (for retry)
+  const controllersRef = useRef({}); // key -> AbortController
 
   useEffect(() => {
     const loadRoom = async () => {
@@ -57,6 +68,7 @@ export default function ChatPage() {
           sender_username: data.username,
           timestamp: data.timestamp,
           reactions: [],
+          attachments: data.attachments || [],
         }]);
       } else if (data.type === 'reaction') {
         setMessages(prev => prev.map(msg => {
@@ -70,6 +82,15 @@ export default function ChatPage() {
             return { ...msg, reactions: reactions.filter(r => !(r.username === data.username && r.emoji === data.emoji)) };
           }
         }));
+      } else if (data.type === 'message_deleted') {
+        // A message was deleted (by its sender): drop it from the view.
+        setMessages(prev => prev.filter(m => m.id !== data.message_id));
+      } else if (data.type === 'attachment_removed') {
+        // A file failed verification: clear just that attachment.
+        setMessages(prev => prev.map(m => ({
+          ...m,
+          attachments: (m.attachments || []).filter(a => a.id !== data.attachment_id),
+        })));
       }
     };
 
@@ -89,11 +110,60 @@ export default function ChatPage() {
     return () => document.removeEventListener('click', handler);
   }, []);
 
+  const startUpload = async (file) => {
+    const key = ++uploadKeyRef.current;
+    filesRef.current[key] = file;
+    const controller = new AbortController();
+    controllersRef.current[key] = controller;
+    setUploads(prev => [...prev, { key, name: file.name, progress: 0, status: 'uploading' }]);
+    try {
+      const res = await uploadFile(
+        file,
+        slug,
+        (f) => setUploads(prev => prev.map(u => (u.key === key ? { ...u, progress: f } : u))),
+        controller.signal,
+      );
+      setUploads(prev => prev.map(u => (u.key === key ? { ...u, progress: 1, status: 'done', uploadId: res.uploadId } : u)));
+      setPendingAttachments(prev => [...prev, { upload_id: res.uploadId, name: file.name }]);
+    } catch (e) {
+      if (e.message === 'aborted') {
+        setUploads(prev => prev.filter(u => u.key !== key));
+      } else {
+        setUploads(prev => prev.map(u => (u.key === key ? { ...u, status: 'error', error: e.message } : u)));
+      }
+    } finally {
+      delete controllersRef.current[key];
+    }
+  };
+
+  const handleFilesSelected = (fileList) => {
+    Array.from(fileList || []).forEach(startUpload);
+  };
+
+  const cancelUpload = async (key) => {
+    controllersRef.current[key]?.abort();
+    const u = uploads.find(x => x.key === key);
+    if (u?.uploadId) { try { await abortFile(u.uploadId); } catch (e) { /* ignore */ } }
+    setUploads(prev => prev.filter(x => x.key !== key));
+  };
+
+  const retryUpload = (key) => {
+    const file = filesRef.current[key];
+    setUploads(prev => prev.filter(x => x.key !== key));
+    if (file) startUpload(file);
+  };
+
   const sendMessage = () => {
     const text = inputText.trim();
-    if (!text || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
-    wsRef.current.send(JSON.stringify({ type: 'message', message: text }));
+    const hasAttachments = pendingAttachments.length > 0;
+    if ((!text && !hasAttachments) || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
+    wsRef.current.send(JSON.stringify({
+      type: 'message',
+      message: text,
+      attachments: pendingAttachments.map(a => ({ upload_id: a.upload_id, name: a.name })),
+    }));
     setInputText('');
+    setPendingAttachments([]);
   };
 
   const sendReaction = (messageId, emoji) => {
@@ -106,8 +176,15 @@ export default function ChatPage() {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); }
   };
 
+  const handleDrop = (e) => {
+    e.preventDefault();
+    setDragging(false);
+    handleFilesSelected(e.dataTransfer.files);
+  };
+
   const groupedMessages = groupMessages(messages);
   const currentUsername = user?.username;
+  const canSend = connected && (inputText.trim() || pendingAttachments.length > 0);
 
   return (
     <div className="chat-page">
@@ -116,14 +193,20 @@ export default function ChatPage() {
           <button className="back-btn" onClick={() => navigate('/rooms')}>←</button>
           <span className="chat-room-name"># {room?.name || slug}</span>
         </div>
-       
+
         <div className="chat-status">
           <span className={`status-dot ${connected ? 'online' : 'offline'}`}></span>
           <span className="status-text">{statusText}</span>
         </div>
       </header>
 
-      <div className="chat-messages">
+      <div
+        className="chat-messages"
+        onDragOver={e => { e.preventDefault(); setDragging(true); }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={handleDrop}
+        style={dragging ? { outline: '2px dashed #8fd', outlineOffset: '-8px' } : undefined}
+      >
         {messages.length === 0 && (
           <div className="chat-empty"><p>no messages yet.</p><p>say something.</p></div>
         )}
@@ -142,6 +225,11 @@ export default function ChatPage() {
                 <div className="msg-bubble-wrap">
                   <div className={`msg-bubble ${group.isOwn ? 'own' : ''}`}>
                     {msg.content}
+                    {(msg.attachments || []).length > 0 && (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: msg.content ? 6 : 0 }}>
+                        {msg.attachments.map(a => <AttachmentView key={a.id} att={a} />)}
+                      </div>
+                    )}
                   </div>
 
                   {/* always visible emoji button */}
@@ -195,7 +283,58 @@ export default function ChatPage() {
       </div>
 
       <div className="chat-input-area">
+        {/* pending uploads */}
+        {uploads.length > 0 && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 6 }}>
+            {uploads.map(u => (
+              <div key={u.key} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
+                <span style={{ minWidth: 120, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{u.name}</span>
+                {u.status === 'uploading' && (
+                  <>
+                    <div style={{ flex: 1, height: 6, background: '#333', borderRadius: 3, overflow: 'hidden' }}>
+                      <div style={{ width: `${Math.round(u.progress * 100)}%`, height: '100%', background: '#8fd' }} />
+                    </div>
+                    <button onClick={() => cancelUpload(u.key)} style={chipBtn}>cancel</button>
+                  </>
+                )}
+                {u.status === 'done' && <span style={{ color: '#8fd' }}>ready</span>}
+                {u.status === 'error' && (
+                  <>
+                    <span style={{ color: '#f88' }}>{u.error}</span>
+                    <button onClick={() => retryUpload(u.key)} style={chipBtn}>retry</button>
+                  </>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* pending attachment chips */}
+        {pendingAttachments.length > 0 && (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
+            {pendingAttachments.map((a, i) => (
+              <span key={i} style={chipStyle}>{a.name}</span>
+            ))}
+          </div>
+        )}
+
         <div className="chat-input-wrap">
+          <button
+            className="attach-btn"
+            onClick={() => attachInputRef.current?.click()}
+            disabled={!connected}
+            title="attach files"
+            style={{ background: 'transparent', border: 'none', color: '#aaa', cursor: 'pointer', fontSize: 18 }}
+          >
+            📎
+          </button>
+          <input
+            ref={attachInputRef}
+            type="file"
+            multiple
+            style={{ display: 'none' }}
+            onChange={e => { handleFilesSelected(e.target.files); e.target.value = ''; }}
+          />
           <textarea
             ref={inputRef}
             value={inputText}
@@ -206,13 +345,47 @@ export default function ChatPage() {
             rows={1}
             className="chat-input"
           />
-          <button className="send-btn" onClick={sendMessage} disabled={!connected || !inputText.trim()}>
+          <button className="send-btn" onClick={sendMessage} disabled={!canSend}>
             send
           </button>
         </div>
-        <p className="input-hint">enter to send · shift+enter for new line</p>
+        <p className="input-hint">enter to send · shift+enter for new line · drop files to attach</p>
       </div>
     </div>
+  );
+}
+
+const chipStyle = { background: '#2a2a2a', border: '1px solid #444', borderRadius: 12, padding: '2px 8px', fontSize: 12 };
+const chipBtn = { background: 'transparent', border: '1px solid #555', borderRadius: 8, color: '#ccc', cursor: 'pointer', fontSize: 11, padding: '1px 6px' };
+
+// One rendered attachment: inline image preview, or a download button with size.
+function AttachmentView({ att }) {
+  const [url, setUrl] = useState(null);
+  const isInlineImage = att.kind === 'image' && INLINE_IMAGE_TYPES.includes(att.mime);
+
+  useEffect(() => {
+    if (!isInlineImage) return;
+    let active = true;
+    getDownloadUrl(att.id).then(r => { if (active) setUrl(r.url); }).catch(() => { });
+    return () => { active = false; };
+  }, [att.id, isInlineImage]);
+
+  const openDownload = async () => {
+    try {
+      const r = await getDownloadUrl(att.id);
+      window.open(r.url, '_blank', 'noopener');
+    } catch (e) { /* ignore */ }
+  };
+
+  if (isInlineImage && url) {
+    return <img src={url} alt={att.name} style={{ maxWidth: 220, maxHeight: 220, borderRadius: 6, display: 'block' }} />;
+  }
+
+  return (
+    <button onClick={openDownload} style={{ ...chipStyle, display: 'flex', alignItems: 'center', gap: 6 }}>
+      <span>📄 {att.name}</span>
+      <span style={{ color: '#888' }}>({formatSize(att.size)})</span>
+    </button>
   );
 }
 
@@ -237,7 +410,7 @@ function groupMessages(messages) {
 function groupReactions(reactions) {
   const map = {};
   for (const r of reactions) {
-    if (!map[r.emoji]) map[r.emoji] = { emoji: r.emoji, users: [], count: 0 };
+    if (!map[r.emoji]) { map[r.emoji] = { emoji: r.emoji, users: [], count: 0 }; }
     map[r.emoji].users.push(r.username);
     map[r.emoji].count++;
   }
@@ -247,4 +420,11 @@ function groupReactions(reactions) {
 function formatTime(timestamp) {
   if (!timestamp) return '';
   return new Date(timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function formatSize(bytes) {
+  if (!bytes) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  const i = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
+  return `${(bytes / Math.pow(1024, i)).toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
 }
