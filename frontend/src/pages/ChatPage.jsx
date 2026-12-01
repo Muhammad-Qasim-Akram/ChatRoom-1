@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { getRoom } from '../api/chat';
-import { uploadFile, abortFile, getDownloadUrl } from '../api/files';
+import { uploadFile, abortFile, getDownloadUrl, getThumbnailUrl, compressImage } from '../api/files';
 import './ChatPage.css';
 
 const EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🔥'];
@@ -24,6 +24,7 @@ export default function ChatPage() {
   const [uploads, setUploads] = useState([]); // {key,name,progress,status,error,uploadId}
   const [pendingAttachments, setPendingAttachments] = useState([]); // {upload_id,name}
   const [dragging, setDragging] = useState(false);
+  const [quality, setQuality] = useState('standard'); // 'standard' | 'original'
 
   const wsRef = useRef(null);
   const bottomRef = useRef(null);
@@ -112,20 +113,36 @@ export default function ChatPage() {
 
   const startUpload = async (file) => {
     const key = ++uploadKeyRef.current;
-    filesRef.current[key] = file;
     const controller = new AbortController();
     controllersRef.current[key] = controller;
     setUploads(prev => [...prev, { key, name: file.name, progress: 0, status: 'checking' }]);
     try {
+      // Phase 3: optionally compress images before hashing/uploading.
+      let toUpload = file;
+      let origSize = file.size;
+      let finalSize = file.size;
+      let compressed = false;
+      if (quality === 'standard') {
+        setUploads(prev => prev.map(u => (u.key === key ? { ...u, status: 'processing' } : u)));
+        const r = await compressImage(file);
+        toUpload = r.file; compressed = r.changed;
+        origSize = r.origSize ?? file.size; finalSize = r.finalSize ?? file.size;
+        if (controller.signal.aborted) throw new Error('aborted');
+      }
+      filesRef.current[key] = toUpload;
+
       const res = await uploadFile(
-        file,
+        toUpload,
         slug,
         (f) => setUploads(prev => prev.map(u => (u.key === key ? { ...u, progress: f, status: 'uploading' } : u))),
         controller.signal,
         (f) => setUploads(prev => prev.map(u => (u.key === key ? { ...u, progress: f, status: 'checking' } : u))),
       );
-      setUploads(prev => prev.map(u => (u.key === key ? { ...u, progress: 1, status: 'done', dedup: res.dedup, uploadId: res.uploadId } : u)));
-      setPendingAttachments(prev => [...prev, { upload_id: res.uploadId, name: file.name }]);
+      setUploads(prev => prev.map(u => (u.key === key ? {
+        ...u, progress: 1, status: 'done', dedup: res.dedup, uploadId: res.uploadId,
+        compressed, origSize, finalSize,
+      } : u)));
+      setPendingAttachments(prev => [...prev, { upload_id: res.uploadId, name: toUpload.name }]);
     } catch (e) {
       if (e.message === 'aborted') {
         setUploads(prev => prev.filter(u => u.key !== key));
@@ -284,12 +301,18 @@ export default function ChatPage() {
       </div>
 
       <div className="chat-input-area">
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 6, fontSize: 12, color: '#aaa' }}>
+          <span>image quality:</span>
+          <button onClick={() => setQuality('standard')} style={quality === 'standard' ? activeChip : chipStyle}>Standard</button>
+          <button onClick={() => setQuality('original')} style={quality === 'original' ? activeChip : chipStyle}>Original</button>
+        </div>
         {/* pending uploads */}
         {uploads.length > 0 && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 6 }}>
             {uploads.map(u => (
               <div key={u.key} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
                 <span style={{ minWidth: 120, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{u.name}</span>
+                {u.status === 'processing' && <span style={{ color: '#fd8' }}>Compressing...</span>}
                 {u.status === 'checking' && (
                   <>
                     <div style={{ flex: 1, height: 6, background: '#333', borderRadius: 3, overflow: 'hidden' }}>
@@ -306,7 +329,13 @@ export default function ChatPage() {
                     <button onClick={() => cancelUpload(u.key)} style={chipBtn}>cancel</button>
                   </>
                 )}
-                {u.status === 'done' && <span style={{ color: '#8fd' }}>{u.dedup ? 'Already on server, sent instantly' : 'ready'}</span>}
+                {u.status === 'done' && (
+                  <span style={{ color: '#8fd' }}>
+                    {u.dedup
+                      ? 'Already on server, sent instantly'
+                      : (u.compressed ? `${formatSize(u.origSize)} → ${formatSize(u.finalSize)} · ready` : 'ready')}
+                  </span>
+                )}
                 {u.status === 'error' && (
                   <>
                     <span style={{ color: '#f88' }}>{u.error}</span>
@@ -365,6 +394,7 @@ export default function ChatPage() {
 }
 
 const chipStyle = { background: '#2a2a2a', border: '1px solid #444', borderRadius: 12, padding: '2px 8px', fontSize: 12 };
+const activeChip = { background: '#8fd', color: '#000', border: '1px solid #8fd', borderRadius: 12, padding: '2px 8px', fontSize: 12, cursor: 'pointer' };
 const chipBtn = { background: 'transparent', border: '1px solid #555', borderRadius: 8, color: '#ccc', cursor: 'pointer', fontSize: 11, padding: '1px 6px' };
 
 // One rendered attachment: inline image preview, or a download button with size.
@@ -375,7 +405,10 @@ function AttachmentView({ att }) {
   useEffect(() => {
     if (!isInlineImage) return;
     let active = true;
-    getDownloadUrl(att.id).then(r => { if (active) setUrl(r.url); }).catch(() => { });
+    // Prefer the smaller server thumbnail; fall back to the full image.
+    getThumbnailUrl(att.id)
+      .then(r => { if (active) setUrl(r.url); })
+      .catch(() => getDownloadUrl(att.id).then(r => { if (active) setUrl(r.url); }).catch(() => { }));
     return () => { active = false; };
   }, [att.id, isInlineImage]);
 

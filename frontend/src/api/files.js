@@ -10,10 +10,41 @@ export const getFileParts = (id) => api.get(`/files/${id}/parts`).then(r => r.da
 export const completeFile = (id, parts) => api.post(`/files/${id}/complete`, { parts }).then(r => r.data);
 export const abortFile = (id) => api.post(`/files/${id}/abort`, {}).then(r => r.data);
 export const getDownloadUrl = (id) => api.get(`/files/${id}/download`).then(r => r.data);
+export const getThumbnailUrl = (id) => api.get(`/files/${id}/thumbnail`).then(r => r.data);
 
 // Files under this size skip hashing (and are never dedup targets). Keep in sync
 // with Storage:Limits:MinHashSkipBytes on the server (default 512 KB).
 const MIN_HASH = 512 * 1024;
+
+// Phase 3: client-side "Standard" compression. Resize longest side to <=1600px,
+// re-encode WebP q0.8 (JPEG fallback), which also strips EXIF/GPS. Skips animated
+// GIF, non-images, and images already under 200 KB.
+export async function compressImage(file) {
+  if (!file.type || !file.type.startsWith('image/')) return { file, changed: false };
+  if (file.type === 'image/gif') return { file, changed: false };
+  if (file.size < 200 * 1024) return { file, changed: false };
+
+  const bitmap = await createImageBitmap(file);
+  const maxSide = 1600;
+  const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
+  const w = Math.max(1, Math.round(bitmap.width * scale));
+  const h = Math.max(1, Math.round(bitmap.height * scale));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  canvas.getContext('2d').drawImage(bitmap, 0, 0, w, h);
+  bitmap.close && bitmap.close();
+
+  let blob = await new Promise(res => canvas.toBlob(res, 'image/webp', 0.8));
+  if (!blob || blob.type !== 'image/webp') {
+    blob = await new Promise(res => canvas.toBlob(res, 'image/jpeg', 0.8));
+  }
+  const ext = blob && blob.type === 'image/webp' ? '.webp' : '.jpg';
+  const name = file.name.replace(/\.[^.]+$/, '') + ext;
+  const out = new File([blob], name, { type: (blob && blob.type) || 'image/jpeg' });
+  return { file: out, changed: true, origSize: file.size, finalSize: out.size };
+}
 
 // SHA-256 of a small blob (used for the possession proof ranges).
 async function sha256Hex(blob) {
