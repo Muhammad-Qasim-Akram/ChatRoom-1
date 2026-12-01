@@ -92,4 +92,10 @@ public class FakeFileStorage : IFileStorage
         Array.Copy(data, (int)offset, buf, 0, length);
         return Task.FromResult(buf);
     }
+
+    public Task PutObjectAsync(string key, byte[] data, string contentType, CancellationToken ct)
+    {
+        _objects[key] = data;
+        return Task.CompletedTask;
+    }
 }

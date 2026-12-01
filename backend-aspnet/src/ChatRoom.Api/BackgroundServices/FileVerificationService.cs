@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using ChatRoom.Api.Data;
 using ChatRoom.Api.Data.Entities;
+using ChatRoom.Api.Files;
 using ChatRoom.Api.Realtime;
 using ChatRoom.Api.Storage;
 using Microsoft.EntityFrameworkCore;
@@ -47,6 +48,7 @@ public class FileVerificationService : BackgroundService
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var storage = scope.ServiceProvider.GetRequiredService<IFileStorage>();
         var manager = scope.ServiceProvider.GetRequiredService<IRoomConnectionManager>();
+        var thumbnails = scope.ServiceProvider.GetRequiredService<IThumbnailService>();
 
         // Only files that have a claimed hash to verify (small files skip hashing entirely).
         var pending = await db.StoredFiles
@@ -73,6 +75,34 @@ public class FileVerificationService : BackgroundService
             if (string.Equals(actual, file.Sha256.Trim().ToLowerInvariant(), StringComparison.Ordinal))
             {
                 file.Status = StoredFileStatus.Verified;
+
+                // Phase 3: server-side thumbnail for static raster images.
+                var thumb = await thumbnails.GenerateAsync(file.StorageKey, file.DetectedMime, ct);
+                if (thumb is not null)
+                {
+                    var thumbStored = new StoredFile
+                    {
+                        Sha256 = Convert.ToHexString(SHA256.HashData(thumb.Bytes)).ToLowerInvariant(),
+                        Size = thumb.Bytes.Length,
+                        DetectedMime = "image/webp",
+                        StorageKey = thumb.StorageKey,
+                        Status = StoredFileStatus.Verified,
+                        RefCount = 0,
+                        CreatedAt = DateTime.UtcNow,
+                    };
+                    db.StoredFiles.Add(thumbStored);
+                    await db.SaveChangesAsync(ct);
+
+                    var atts = await db.MessageAttachments.Where(a => a.FileId == file.Id).ToListAsync(ct);
+                    foreach (var a in atts)
+                    {
+                        a.ThumbnailFileId = thumbStored.Id;
+                        a.Width = thumb.Width;
+                        a.Height = thumb.Height;
+                    }
+                    await db.SaveChangesAsync(ct);
+                }
+
                 await db.SaveChangesAsync(ct);
                 continue;
             }

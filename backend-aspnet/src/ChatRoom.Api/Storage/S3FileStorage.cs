@@ -168,4 +168,17 @@ public class S3FileStorage : IFileStorage
         await resp.ResponseStream.CopyToAsync(ms, ct);
         return ms.ToArray();
     }
+
+    public async Task PutObjectAsync(string key, byte[] data, string contentType, CancellationToken ct)
+    {
+        await EnsureBucketAsync(ct);
+        using var ms = new MemoryStream(data);
+        await _s3.PutObjectAsync(new PutObjectRequest
+        {
+            BucketName = _opt.Bucket,
+            Key = key,
+            ContentType = contentType,
+            InputStream = ms,
+        }, ct);
+    }
 }

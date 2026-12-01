@@ -16,6 +16,7 @@ public interface IFileService
     Task<CompleteFileResponse> CompleteAsync(long userId, long uploadId, CompleteFileRequest req, CancellationToken ct);
     Task AbortAsync(long userId, long uploadId, CancellationToken ct);
     Task<DownloadResponse> DownloadAsync(long userId, long attachmentId, CancellationToken ct);
+    Task<DownloadResponse> ThumbnailAsync(long userId, long attachmentId, CancellationToken ct);
     Task PossessionAsync(long userId, long uploadId, PossessionRequest req, CancellationToken ct);
 }
 
@@ -211,6 +212,27 @@ public class FilesService : IFileService
 
         // Pending OR verified files are downloadable by members (condition 4).
         var dl = await _storage.PresignDownloadAsync(att.File.StorageKey, att.OriginalName, ct);
+        return new DownloadResponse { Url = dl.Url, ExpiresIn = dl.ExpiresInSeconds };
+    }
+
+    // Presigned download for a server-generated thumbnail (same membership check).
+    public async Task<DownloadResponse> ThumbnailAsync(long userId, long attachmentId, CancellationToken ct)
+    {
+        var att = await _db.MessageAttachments
+                .Include(a => a.Message)
+                .FirstOrDefaultAsync(a => a.Id == attachmentId, ct)
+            ?? throw new ApiErrorException(StatusCodes.Status404NotFound, "file not found");
+
+        if (!await _access.CanAccessAsync(userId, att.Message.RoomId, ct))
+            throw new ApiErrorException(StatusCodes.Status404NotFound, "file not found");
+
+        if (att.ThumbnailFileId is null)
+            throw new ApiErrorException(StatusCodes.Status404NotFound, "thumbnail not found");
+
+        var thumb = await _db.StoredFiles.FirstOrDefaultAsync(f => f.Id == att.ThumbnailFileId, ct)
+            ?? throw new ApiErrorException(StatusCodes.Status404NotFound, "thumbnail not found");
+
+        var dl = await _storage.PresignDownloadAsync(thumb.StorageKey, "thumbnail.webp", ct);
         return new DownloadResponse { Url = dl.Url, ExpiresIn = dl.ExpiresInSeconds };
     }
 

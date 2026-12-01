@@ -63,8 +63,11 @@ public class UploadCleanupService : BackgroundService
         }
 
         // 2) Stored files that were uploaded but never attached to a message (ref_count 0).
+        //    Thumbnails (referenced via thumbnail_file_id) are excluded so they live as
+        //    long as their parent attachment does.
         var orphans = await db.StoredFiles
-            .Where(f => f.RefCount == 0 && f.Status != StoredFileStatus.Rejected && f.CreatedAt < cutoff)
+            .Where(f => f.RefCount == 0 && f.Status != StoredFileStatus.Rejected && f.CreatedAt < cutoff
+                        && !db.MessageAttachments.Any(a => a.ThumbnailFileId == f.Id))
             .ToListAsync(ct);
         foreach (var f in orphans)
         {

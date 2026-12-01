@@ -28,6 +28,9 @@ public interface IFileStorage
     // Read a specific byte range (for the dedup possession check). Works on real S3
     // (ranged GetObject) and on the in-memory fake.
     Task<byte[]> ReadRangeAsync(string key, long offset, int length, CancellationToken ct);
+
+    // Write a complete object (used for server-generated thumbnails).
+    Task PutObjectAsync(string key, byte[] data, string contentType, CancellationToken ct);
 }
 
 // One presigned URL for a single part.

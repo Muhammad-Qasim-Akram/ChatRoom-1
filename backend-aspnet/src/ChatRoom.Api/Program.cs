@@ -97,6 +97,7 @@ if (!builder.Environment.IsEnvironment("Testing"))
 }
 builder.Services.AddSingleton<IFileStorage, S3FileStorage>();
 builder.Services.AddScoped<IFileService, FilesService>();
+builder.Services.AddScoped<ChatRoom.Api.Files.IThumbnailService, ChatRoom.Api.Files.ThumbnailService>();
 
 // Background: remove abandoned uploads / never-sent files after 24h.
 builder.Services.AddHostedService<ChatRoom.Api.BackgroundServices.UploadCleanupService>();
