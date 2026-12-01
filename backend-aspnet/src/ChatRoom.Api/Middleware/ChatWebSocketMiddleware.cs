@@ -118,9 +118,21 @@ public class ChatWebSocketMiddleware
                 if (type == "message")
                 {
                     var content = root.TryGetProperty("message", out var m) ? m.GetString()?.Trim() ?? "" : "";
-                    if (content.Length == 0) continue;
+                    if (content.Length == 0 && !root.TryGetProperty("attachments", out _)) continue;
 
-                    var frame = await realtime.SaveMessageAsync(user, room, content, CancellationToken.None);
+                    // Optional attachments: [{ upload_id, name }] (validated in the service).
+                    var attachments = new List<IncomingAttachment>();
+                    if (root.TryGetProperty("attachments", out var arr) && arr.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var el in arr.EnumerateArray())
+                        {
+                            var uploadId = el.TryGetProperty("upload_id", out var u) && long.TryParse(u.GetString(), out var uid) ? uid : 0;
+                            var name = el.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
+                            if (uploadId > 0) attachments.Add(new IncomingAttachment(uploadId, name));
+                        }
+                    }
+
+                    var frame = await realtime.SaveMessageAsync(user, room, content, attachments, CancellationToken.None);
                     if (frame is not null) await _manager.BroadcastAsync(group, frame, CancellationToken.None);
                 }
                 else if (type == "reaction")

@@ -7,11 +7,16 @@ using Microsoft.EntityFrameworkCore;
 
 namespace ChatRoom.Api.Realtime;
 
+// One attachment the client wants to attach to a message (by upload id).
+public sealed record IncomingAttachment(long UploadId, string Name);
+
 public interface IRealtimeService
 {
     Task SetOnlineAsync(User user, bool online, CancellationToken ct);
-    Task<string?> SaveMessageAsync(User user, Room room, string content, CancellationToken ct);
+    Task<string?> SaveMessageAsync(User user, Room room, string content, IReadOnlyList<IncomingAttachment> attachments, CancellationToken ct);
     Task<string?> ToggleReactionAsync(User user, Room room, long messageId, string emoji, CancellationToken ct);
+    Task BroadcastMessageDeletedAsync(Room room, long messageId, CancellationToken ct);
+    Task BroadcastAttachmentRemovedAsync(Room room, long attachmentId, CancellationToken ct);
 }
 
 // Business logic for the WebSocket consumer (Django's ChatConsumer helpers).
@@ -20,6 +25,7 @@ public class RealtimeService : IRealtimeService
 {
     private readonly AppDbContext _db;
     private readonly IRoomAccessService _access;
+    private readonly IRoomConnectionManager _manager;
 
     // snake_case + the same timestamp format Django used (str(datetime) -> "YYYY-MM-DD HH:MM:SS+00:00").
     private static readonly JsonSerializerOptions JsonOpts = new()
@@ -27,10 +33,11 @@ public class RealtimeService : IRealtimeService
         PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
     };
 
-    public RealtimeService(AppDbContext db, IRoomAccessService access)
+    public RealtimeService(AppDbContext db, IRoomAccessService access, IRoomConnectionManager manager)
     {
         _db = db;
         _access = access;
+        _manager = manager;
     }
 
     public async Task SetOnlineAsync(User user, bool online, CancellationToken ct)
@@ -42,10 +49,29 @@ public class RealtimeService : IRealtimeService
         await _db.SaveChangesAsync(ct);
     }
 
-    public async Task<string?> SaveMessageAsync(User user, Room room, string content, CancellationToken ct)
+    public async Task<string?> SaveMessageAsync(User user, Room room, string content, IReadOnlyList<IncomingAttachment> attachments, CancellationToken ct)
     {
         // Defense in depth: even if a socket is open, a non-member cannot post.
         if (!await _access.CanAccessAsync(user.Id, room.Id, ct)) return null;
+
+        // Resolve + validate attachments. A file may be referenced only after its upload
+        // completed and the magic-number check passed (condition 1): completed upload, owned
+        // by the sender, destined for THIS room. Any invalid attachment rejects the message.
+        var resolved = new List<(StoredFile File, string OriginalName)>();
+        foreach (var a in attachments)
+        {
+            var up = await _db.FileUploads.FirstOrDefaultAsync(u =>
+                u.Id == a.UploadId && u.UserId == user.Id &&
+                u.Status == FileUploadStatus.Completed && u.RoomId == room.Id && u.FileId != null, ct);
+            if (up is null) return null;
+
+            var file = await _db.StoredFiles.FirstOrDefaultAsync(f => f.Id == up.FileId, ct);
+            if (file is null) return null;
+
+            resolved.Add((file, up.OriginalName));
+        }
+
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
 
         var message = new Message
         {
@@ -56,6 +82,37 @@ public class RealtimeService : IRealtimeService
         };
         _db.Messages.Add(message);
         await _db.SaveChangesAsync(ct);
+
+        // Create attachments + bump ref_count (atomic UPDATE) in the same transaction.
+        var attachmentDtos = new List<Dtos.AttachmentDto>();
+        foreach (var (file, originalName) in resolved)
+        {
+            var kind = file.DetectedMime.StartsWith("image/", StringComparison.OrdinalIgnoreCase)
+                ? AttachmentKind.Image : AttachmentKind.File;
+
+            var att = new MessageAttachment
+            {
+                MessageId = message.Id,
+                FileId = file.Id,
+                OriginalName = originalName,
+                Kind = kind,
+            };
+            _db.MessageAttachments.Add(att);
+            await _db.SaveChangesAsync(ct); // get att.Id for the frame
+
+            await _db.Database.ExecuteSqlRawAsync(
+                "UPDATE stored_files SET ref_count = ref_count + 1 WHERE id = {0}",
+                new object[] { file.Id }, ct);
+
+            attachmentDtos.Add(new Dtos.AttachmentDto
+            {
+                Id = att.Id,
+                Name = originalName,
+                Size = file.Size,
+                Mime = file.DetectedMime,
+                Kind = kind,
+            });
+        }
 
         // Create a Notification for every room member except the sender (bulk_create).
         var recipients = await _db.Rooms
@@ -79,6 +136,8 @@ public class RealtimeService : IRealtimeService
             await _db.SaveChangesAsync(ct);
         }
 
+        await tx.CommitAsync(ct);
+
         return JsonSerializer.Serialize(new
         {
             type = "message",
@@ -86,6 +145,7 @@ public class RealtimeService : IRealtimeService
             message = content,
             username = user.Username,
             timestamp = FormatTimestamp(message.Timestamp),
+            attachments = attachmentDtos, // additive; old clients ignore it
         }, JsonOpts);
     }
 
@@ -139,6 +199,14 @@ public class RealtimeService : IRealtimeService
             action,
         }, JsonOpts);
     }
+
+    public Task BroadcastMessageDeletedAsync(Room room, long messageId, CancellationToken ct)
+        => _manager.BroadcastAsync($"chat_{room.Slug}",
+            JsonSerializer.Serialize(new { type = "message_deleted", message_id = messageId }), ct);
+
+    public Task BroadcastAttachmentRemovedAsync(Room room, long attachmentId, CancellationToken ct)
+        => _manager.BroadcastAsync($"chat_{room.Slug}",
+            JsonSerializer.Serialize(new { type = "attachment_removed", attachment_id = attachmentId }), ct);
 
     private static string Truncate(string s, int max) => s.Length <= max ? s : s[..max];
 

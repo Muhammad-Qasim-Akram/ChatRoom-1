@@ -1,6 +1,7 @@
 using ChatRoom.Api.Data;
 using ChatRoom.Api.Data.Entities;
 using ChatRoom.Api.Dtos;
+using ChatRoom.Api.Realtime;
 using Microsoft.EntityFrameworkCore;
 
 namespace ChatRoom.Api.Services;
@@ -257,16 +258,19 @@ public class RoomsService : IRoomsService
 public interface IMessagesService
 {
     Task<List<MessageDto>> ListAsync(long userId, string slug, long? beforeId, CancellationToken ct);
+    Task<(int Status, object Body)> DeleteAsync(long userId, long messageId, CancellationToken ct);
 }
 
 public class MessagesService : IMessagesService
 {
     private readonly AppDbContext _db;
     private readonly IRoomAccessService _access;
-    public MessagesService(AppDbContext db, IRoomAccessService access)
+    private readonly IRoomConnectionManager _manager;
+    public MessagesService(AppDbContext db, IRoomAccessService access, IRoomConnectionManager manager)
     {
         _db = db;
         _access = access;
+        _manager = manager;
     }
 
     public async Task<List<MessageDto>> ListAsync(long userId, string slug, long? beforeId, CancellationToken ct)
@@ -283,6 +287,51 @@ public class MessagesService : IMessagesService
 
         var query = _db.Messages.AsNoTracking().Where(m => m.RoomId == room.Id);
         return await MessageQueries.ProjectAsync(query, take: 30, beforeId, ct);
+    }
+
+    public async Task<(int Status, object Body)> DeleteAsync(long userId, long messageId, CancellationToken ct)
+    {
+        var message = await _db.Messages.FirstOrDefaultAsync(m => m.Id == messageId, ct);
+        // Idempotent: deleting an already-gone message changes nothing (condition 3).
+        if (message is null)
+            return (StatusCodes.Status200OK, new { message = "deleted" });
+
+        if (message.SenderId != userId)
+            throw new ApiErrorException(StatusCodes.Status403Forbidden, "not your message");
+
+        var room = await _db.Rooms.FirstOrDefaultAsync(r => r.Id == message.RoomId, ct) ?? message.Room;
+        var attachments = await _db.MessageAttachments.Where(a => a.MessageId == messageId).ToListAsync(ct);
+
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+
+        foreach (var att in attachments)
+        {
+            if (_db.Database.IsNpgsql())
+            {
+                // Lock the stored_files row so a concurrent dedup hit cannot race this decrement.
+                var locked = await _db.StoredFiles
+                    .FromSqlRaw("SELECT * FROM stored_files WHERE id = {0} FOR UPDATE")
+                    .FirstOrDefaultAsync(ct);
+                if (locked is not null) locked.RefCount = Math.Max(0, locked.RefCount - 1);
+            }
+            else
+            {
+                // SQLite (tests) has no FOR UPDATE; the conditional UPDATE floors at 0.
+                await _db.Database.ExecuteSqlRawAsync(
+                    "UPDATE stored_files SET ref_count = MAX(ref_count - 1, 0) WHERE id = {0}",
+                    new object[] { att.FileId }, ct);
+            }
+        }
+
+        _db.MessageAttachments.RemoveRange(attachments);
+        _db.Messages.Remove(message);
+        await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+
+        await _manager.BroadcastAsync($"chat_{room.Slug}",
+            System.Text.Json.JsonSerializer.Serialize(new { type = "message_deleted", message_id = messageId }), ct);
+
+        return (StatusCodes.Status200OK, new { message = "deleted" });
     }
 }
 
