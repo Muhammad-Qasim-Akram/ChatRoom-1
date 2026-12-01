@@ -36,6 +36,33 @@ int failures = 0;
 
 try
 {
+    await Step("signing scope (region/service only)", async () =>
+    {
+        var regionName = region.StartsWith("s3.") ? region[3..] : region;
+        var cfg = new AmazonS3Config { ServiceURL = endpoint, ForcePathStyle = true, AuthenticationRegion = regionName };
+        using var s3 = new AmazonS3Client(accessKey, secretKey, cfg);
+        var url = s3.GetPreSignedURL(new GetPreSignedUrlRequest
+        {
+            BucketName = bucket, Key = prefix + "scope-probe", Verb = HttpVerb.GET,
+            Expires = DateTime.UtcNow.AddMinutes(5),
+        });
+        PrintScope("presigned-GET", url);
+        try
+        {
+            var key = prefix + "scope-probe";
+            var init = await s3.InitiateMultipartUploadAsync(new InitiateMultipartUploadRequest
+            {
+                BucketName = bucket, Key = key, ContentType = "application/octet-stream",
+            });
+            Console.WriteLine($"  direct InitiateMultipartUpload: OK (uploadId present={init.UploadId is not null})");
+            await s3.AbortMultipartUploadAsync(new AbortMultipartUploadRequest { BucketName = bucket, Key = key, UploadId = init.UploadId });
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"  direct InitiateMultipartUpload FAILED: {ex.GetType().Name}: {ex.Message}");
+        }
+    });
+
     await Step("register users", async () =>
     {
         var a = await Register("smoke_a_" + Short());
@@ -213,6 +240,8 @@ try
         var putUrl = init.GetProperty("parts")[0].GetProperty("url").GetString()!;
         var dl = await GetJson(State.A.Token, $"/api/files/{State.AttachmentId}/download");
         var dlUrl = dl.GetProperty("url").GetString()!;
+        PrintScope("PUT", putUrl);
+        PrintScope("GET", dlUrl);
         await ProbeCors("PUT (UploadPart)", putUrl, "PUT");
         await ProbeCors("GET (Download)", dlUrl, "GET");
     });
@@ -311,6 +340,22 @@ async Task<string> PutPart(int number, byte[] bytes)
     return etag.Trim('"');
 }
 
+// Print only the signing scope (region/s3/aws4_request) from a presigned URL's
+// X-Amz-Credential. Never prints the access key, signature, or the URL itself.
+void PrintScope(string label, string url)
+{
+    var query = new Uri(url).Query; // like "?X-Amz-Credential=...&X-Amz-Signature=..."
+    var cred = query.Split('&')
+        .Select(s => s.Split('='))
+        .FirstOrDefault(p => p[0] == "X-Amz-Credential")?[1];
+    cred = cred is null ? null : Uri.UnescapeDataString(cred);
+    if (cred is null) { Console.WriteLine($"  {label} scope: <no X-Amz-Credential>"); return; }
+    var parts = cred.Split('/');
+    // parts: [accessKeyId, date, region, service, aws4_request] -> print from index 2.
+    var scope = parts.Length >= 5 ? string.Join("/", parts.Skip(2)) : "<unparseable>";
+    Console.WriteLine($"  {label} signing scope: {scope}");
+}
+
 async Task ProbeCors(string label, string url, string method)
 {
     // Probe the presigned URL exactly as a browser preflight would (Origin + ACRM).
@@ -340,10 +385,12 @@ async Task CleanupAsync()
     Console.WriteLine("== cleanup test objects");
     try
     {
+        var regionName = region.StartsWith("s3.") ? region[3..] : region;
         var cfg = new AmazonS3Config
         {
             ServiceURL = endpoint,
             ForcePathStyle = true,
+            AuthenticationRegion = regionName,
         };
         using var s3 = new AmazonS3Client(accessKey, secretKey, cfg);
 

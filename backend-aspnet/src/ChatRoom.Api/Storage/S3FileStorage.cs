@@ -20,10 +20,14 @@ public class S3FileStorage : IFileStorage
 
         // Path-style addressing is required by MinIO (bucket in the path, not the host).
         var endpoint = !string.IsNullOrWhiteSpace(_opt.ServiceUrl) ? _opt.ServiceUrl : _opt.Endpoint;
+        // Sign with the configured region (B2 "us-east-005", R2 "auto", etc.) without
+        // overriding ServiceURL. RegionEndpoint would replace the host, so we do not set it.
+        var regionName = _opt.Region.StartsWith("s3.", StringComparison.Ordinal) ? _opt.Region[3..] : _opt.Region;
         var config = new AmazonS3Config
         {
             ServiceURL = endpoint,
             ForcePathStyle = true,
+            AuthenticationRegion = regionName,
         };
         _s3 = new AmazonS3Client(_opt.AccessKey, _opt.SecretKey, config);
     }
@@ -33,6 +37,8 @@ public class S3FileStorage : IFileStorage
     private string K(string key) => _opt.KeyPrefix + key;
 
     // Create the bucket on first use so local dev (fresh MinIO) just works.
+    // For S3-compatible providers (B2) the bucket already exists and HeadBucket/
+    // GetBucketLocation may be unsupported, so any failure here is non-fatal.
     private async Task EnsureBucketAsync(CancellationToken ct)
     {
         if (_bucketEnsured) return;
@@ -40,10 +46,17 @@ public class S3FileStorage : IFileStorage
         try
         {
             if (_bucketEnsured) return;
-            try { await _s3.GetBucketLocationAsync(new GetBucketLocationRequest { BucketName = _opt.Bucket }, ct); }
+            try
+            {
+                await _s3.GetBucketLocationAsync(new GetBucketLocationRequest { BucketName = _opt.Bucket }, ct);
+            }
             catch (AmazonS3Exception e) when (e.ErrorCode == "NoSuchBucket")
             {
                 await _s3.PutBucketAsync(new PutBucketRequest { BucketName = _opt.Bucket, UseClientRegion = true }, ct);
+            }
+            catch
+            {
+                // Provider doesn't support bucket probing (e.g. B2) — assume it exists.
             }
             _bucketEnsured = true;
         }
