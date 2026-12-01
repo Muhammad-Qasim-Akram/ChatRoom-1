@@ -51,7 +51,7 @@ public class S3FileStorage : IFileStorage
     {
         await EnsureBucketAsync(ct);
 
-        var create = await _s3.CreateMultipartUploadAsync(new CreateMultipartUploadRequest
+        var create = await _s3.InitiateMultipartUploadAsync(new InitiateMultipartUploadRequest
         {
             BucketName = _opt.Bucket,
             Key = key,
@@ -61,14 +61,15 @@ public class S3FileStorage : IFileStorage
         var urls = new List<PresignedPartUrl>(partCount);
         for (var i = 1; i <= partCount; i++)
         {
-            // Presign an UploadPart request: the partNumber + uploadId go in the query string.
+            // Presign an UploadPart: the reduced SDK takes PartNumber + UploadId directly.
             var req = new GetPreSignedUrlRequest
             {
                 BucketName = _opt.Bucket,
                 Key = key,
                 Verb = HttpVerb.PUT,
                 Expires = DateTime.UtcNow.AddHours(24),
-                QueryExtras = $"partNumber={i}&uploadId={create.UploadId}",
+                PartNumber = i,
+                UploadId = create.UploadId,
             };
             urls.Add(new PresignedPartUrl(i, _s3.GetPreSignedURL(req)));
         }

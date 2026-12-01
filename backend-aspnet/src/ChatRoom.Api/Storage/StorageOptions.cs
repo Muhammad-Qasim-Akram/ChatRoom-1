@@ -17,9 +17,9 @@ public class StorageOptions
     public int PartSizeBytes { get; set; } = 8 * 1024 * 1024; // 8 MB per part
     public int DownloadTtlSeconds { get; set; } = 300;         // presigned download lives 5 min
 
-    public Limits Limits { get; set; } = new();
+    public LimitsOptions Limits { get; set; } = new();
 
-    public class Limits
+    public class LimitsOptions
     {
         public long MaxFileSize { get; set; } = 100L * 1024 * 1024;   // 100 MB
         public int MaxFilesPerMessage { get; set; } = 10;
