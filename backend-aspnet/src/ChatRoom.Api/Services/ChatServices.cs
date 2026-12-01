@@ -306,34 +306,32 @@ public class MessagesService : IMessagesService
 
         foreach (var att in attachments)
         {
-            if (_db.Database.IsNpgsql())
-            {
-                // Lock the stored_files row so a concurrent dedup hit cannot race this decrement.
-                var locked = await _db.StoredFiles
-                    .FromSqlRaw("SELECT * FROM stored_files WHERE id = {0} FOR UPDATE")
-                    .FirstOrDefaultAsync(ct);
-                if (locked is not null)
-                {
-                    locked.RefCount = Math.Max(0, locked.RefCount - 1);
-                    // ref_count hit 0 -> start the deletion timer; otherwise clear it.
-                    locked.ZeroSince = locked.RefCount == 0 ? DateTime.UtcNow : null;
-                }
-            }
-            else
-            {
-                // SQLite (tests) has no FOR UPDATE; the conditional UPDATE floors at 0 and
-                // maintains zero_since (set when it reaches 0, cleared when above 0).
-                await _db.Database.ExecuteSqlRawAsync(
-                    "UPDATE stored_files SET ref_count = MAX(ref_count - 1, 0), " +
-                    "zero_since = CASE WHEN MAX(ref_count - 1, 0) = 0 THEN {1} ELSE NULL END WHERE id = {0}",
-                    new object[] { att.FileId, DateTime.UtcNow }, ct);
-            }
+            // Single atomic conditional UPDATE. The statement itself takes the row lock,
+            // so it serializes with a concurrent dedup hit that clears zero_since (no
+            // separate SELECT ... FOR UPDATE needed, which Npgsql EF can't compose).
+            // GREATEST on PostgreSQL, MAX on SQLite; both floor ref_count at 0 and
+            // maintain zero_since (set when it reaches 0, cleared while above 0).
+            var floor = _db.Database.IsNpgsql() ? "GREATEST" : "MAX";
+            await _db.Database.ExecuteSqlRawAsync(
+                $"UPDATE stored_files SET ref_count = {floor}(ref_count - 1, 0), " +
+                $"zero_since = CASE WHEN {floor}(ref_count - 1, 0) = 0 THEN {{1}} ELSE NULL END WHERE id = {{0}}",
+                new object[] { att.FileId, DateTime.UtcNow }, ct);
         }
 
-        _db.MessageAttachments.RemoveRange(attachments);
-        _db.Messages.Remove(message);
-        await _db.SaveChangesAsync(ct);
-        await tx.CommitAsync(ct);
+        try
+        {
+            _db.MessageAttachments.RemoveRange(attachments);
+            _db.Messages.Remove(message);
+            await _db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            // A concurrent request already deleted this message/its attachments.
+            // Delete is idempotent (condition 3): treat the race as success.
+            await tx.RollbackAsync(ct);
+            return (StatusCodes.Status200OK, new { message = "deleted" });
+        }
 
         await _manager.BroadcastAsync($"chat_{room.Slug}",
             System.Text.Json.JsonSerializer.Serialize(new { type = "message_deleted", message_id = messageId }), ct);

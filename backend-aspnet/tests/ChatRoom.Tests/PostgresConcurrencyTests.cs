@@ -1,0 +1,210 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using ChatRoom.Api.Data;
+using ChatRoom.Api.Data.Entities;
+using ChatRoom.Api.Dtos;
+using ChatRoom.Api.Realtime;
+using ChatRoom.Api.Services;
+using ChatRoom.Api.Storage;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+using Npgsql;
+
+namespace ChatRoom.Tests;
+
+// Fix 2: REAL PostgreSQL integration tests for the delete-vs-dedup race.
+// These run against a throwaway "chatroom_test" database on the local server
+// (schema built from the real EF migrations, so the FOR UPDATE / zero_since
+// behaviour matches production). The in-memory SQLite tests cannot exercise
+// row locking, so the concurrency invariants are only proven here.
+//
+// Connection string resolution (no secrets in code):
+//   1) env TestPostgres__ConnectionString, else
+//   2) the API's user-secrets file (UserSecretsId "chatroom-api-local").
+// The Database name is always rewritten to "chatroom_test".
+public class PostgresConcurrencyTests : IAsyncLifetime
+{
+    private const string DbName = "chatroom_test";
+    private string _conn = null!;      // to chatroom_test
+    private string _master = null!;    // to the "postgres" maintenance db
+    private long _userId;
+    private long _roomId;
+    private readonly IRoomConnectionManager _manager = new WebSocketRoomConnectionManager();
+    private readonly IFileStorage _storage = new FakeFileStorage();
+    private readonly IOptions<StorageOptions> _opts = Options.Create(new StorageOptions
+    {
+        Limits = new StorageOptions.LimitsOptions { MinHashSkipBytes = 0 },
+    });
+
+    private AppDbContext NewContext()
+        => new(new DbContextOptionsBuilder<AppDbContext>().UseNpgsql(_conn).Options);
+
+    public async Task InitializeAsync()
+    {
+        var baseConn = ResolveConnectionString()
+            ?? throw new InvalidOperationException(
+                "No PostgreSQL connection string. Set TestPostgres__ConnectionString or configure user-secrets 'chatroom-api-local'.");
+        var b = new NpgsqlConnectionStringBuilder(baseConn);
+        _master = new NpgsqlConnectionStringBuilder(baseConn) { Database = "postgres" }.ConnectionString;
+        b.Database = DbName;
+        _conn = b.ConnectionString;
+
+        await EnsureDatabaseAsync();
+        using var db = NewContext();
+        await db.Database.MigrateAsync(); // real schema, incl. zero_since
+
+        // Seed one user + one public room reused by every iteration.
+        var user = new User
+        {
+            Username = "race_user", Email = "race@x.com", Password = "x",
+            IsActive = true, DateJoined = DateTime.UtcNow,
+        };
+        db.Users.Add(user);
+        await db.SaveChangesAsync();
+        var room = new Room
+        {
+            Name = "race-room", Slug = "race-room", RoomType = RoomTypes.Public,
+            CreatedAt = DateTime.UtcNow, CreatedBy = user.Id,
+        };
+        room.Members.Add(user);
+        db.Rooms.Add(room);
+        await db.SaveChangesAsync();
+        _userId = user.Id;
+        _roomId = room.Id;
+    }
+
+    public async Task DisposeAsync()
+    {
+        // Reset the schema so the next test class starts clean.
+        await using var conn = new NpgsqlConnection(_conn);
+        await conn.OpenAsync();
+        await using var cmd = new NpgsqlCommand(
+            "DROP SCHEMA public CASCADE; CREATE SCHEMA public;", conn);
+        await cmd.ExecuteNonQueryAsync();
+    }
+
+    private async Task EnsureDatabaseAsync()
+    {
+        await using var conn = new NpgsqlConnection(_master);
+        await conn.OpenAsync();
+        await using var check = new NpgsqlCommand(
+            "SELECT 1 FROM pg_database WHERE datname = @n", conn);
+        check.Parameters.AddWithValue("n", DbName);
+        if (await check.ExecuteScalarAsync() is null)
+        {
+            await using var create = new NpgsqlCommand($"CREATE DATABASE \"{DbName}\"", conn);
+            await create.ExecuteNonQueryAsync();
+        }
+    }
+
+    private static string? ResolveConnectionString()
+    {
+        var fromEnv = Environment.GetEnvironmentVariable("TestPostgres__ConnectionString");
+        if (!string.IsNullOrWhiteSpace(fromEnv)) return fromEnv;
+
+        var secrets = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "Microsoft", "UserSecrets", "chatroom-api-local", "secrets.json");
+        if (!File.Exists(secrets)) return null;
+        using var doc = JsonDocument.Parse(File.ReadAllText(secrets));
+        return doc.RootElement.TryGetProperty("ConnectionStrings:Default", out var cs)
+            ? cs.GetString() : null;
+    }
+
+    // One stored_files row (ref_count = 1) + one message + one attachment pointing at it.
+    private async Task<(long FileId, long MessageId)> SeedFileWithAttachmentAsync(AppDbContext db, string sha, long size)
+    {
+        var file = new StoredFile
+        {
+            Sha256 = sha, Size = size, DetectedMime = "application/octet-stream",
+            StorageKey = "k-" + Guid.NewGuid().ToString("N"), Status = StoredFileStatus.Verified,
+            RefCount = 1, ZeroSince = null, CreatedAt = DateTime.UtcNow,
+        };
+        db.StoredFiles.Add(file);
+        await db.SaveChangesAsync();
+
+        var msg = new Message { RoomId = _roomId, SenderId = _userId, Content = "x", Timestamp = DateTime.UtcNow };
+        db.Messages.Add(msg);
+        await db.SaveChangesAsync();
+
+        db.MessageAttachments.Add(new MessageAttachment
+        {
+            MessageId = msg.Id, FileId = file.Id, OriginalName = "a.bin", Kind = AttachmentKind.File,
+        });
+        await db.SaveChangesAsync();
+        return (file.Id, msg.Id);
+    }
+
+    private MessagesService NewMessages(AppDbContext db) => new(db, new RoomAccessService(db), _manager);
+    private FilesService NewFiles(AppDbContext db) => new(db, new RoomAccessService(db), _storage, _opts);
+
+    // Delete a message and a dedup /init on the same hash run at the same time.
+    // Invariant: ref_count never goes negative, the file survives (dedup cleared
+    // zero_since), and no attachment is left pointing at a gone file.
+    [Fact]
+    public async Task ConcurrentDeleteVsDedup_RefCountNeverNegative_NoOrphanAttachment()
+    {
+        const int iterations = 15;
+        for (var i = 0; i < iterations; i++)
+        {
+            var data = Encoding.ASCII.GetBytes(new string((char)('a' + i), 700));
+            var sha = Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant();
+
+            long fileId, messageId;
+            using (var db = NewContext())
+                (fileId, messageId) = await SeedFileWithAttachmentAsync(db, sha, data.Length);
+
+            var del = Task.Run(async () =>
+            {
+                await using var db = NewContext();
+                return await NewMessages(db).DeleteAsync(_userId, messageId, CancellationToken.None);
+            });
+            var init = Task.Run(async () =>
+            {
+                await using var db = NewContext();
+                return await NewFiles(db).InitAsync(_userId, new InitFileRequest
+                {
+                    Name = "a.bin", Size = data.Length, Mime = "application/octet-stream",
+                    RoomId = _roomId, Sha256 = sha,
+                }, CancellationToken.None);
+            });
+
+            await Task.WhenAll(del, init);
+
+            await using var db2 = NewContext();
+            var file = await db2.StoredFiles.FirstOrDefaultAsync(f => f.Id == fileId);
+            Assert.NotNull(file);                       // dedup hit must keep the object alive
+            Assert.True(file!.RefCount >= 0, $"ref_count went negative: {file.RefCount}");
+            var attCount = await db2.MessageAttachments.CountAsync(a => a.FileId == fileId);
+            Assert.Equal(0, attCount);                  // the message (and its attachment) is gone
+            Assert.Equal(attCount, file.RefCount);      // ref_count mirrors live attachments
+        }
+    }
+
+    // Many threads delete the SAME message concurrently (idempotent delete).
+    // Invariant: ref_count floors at 0 (never negative), no attachment survives.
+    [Fact]
+    public async Task ManyConcurrentDeletes_RefCountFloorsAtZero()
+    {
+        var data = Encoding.ASCII.GetBytes(new string('z', 512));
+        var sha = Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant();
+
+        long fileId, messageId;
+        using (var db = NewContext())
+            (fileId, messageId) = await SeedFileWithAttachmentAsync(db, sha, data.Length);
+
+        var tasks = Enumerable.Range(0, 10).Select(_ => Task.Run(async () =>
+        {
+            await using var db = NewContext();
+            return await NewMessages(db).DeleteAsync(_userId, messageId, CancellationToken.None);
+        })).ToArray();
+        await Task.WhenAll(tasks);
+
+        await using var db2 = NewContext();
+        var file = await db2.StoredFiles.FirstOrDefaultAsync(f => f.Id == fileId);
+        Assert.NotNull(file);
+        Assert.Equal(0, file!.RefCount);
+        Assert.Equal(0, await db2.MessageAttachments.CountAsync(a => a.FileId == fileId));
+    }
+}
