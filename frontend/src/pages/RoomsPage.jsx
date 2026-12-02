@@ -164,7 +164,7 @@ export default function RoomsPage() {
                   <p className="notif-empty">no notifications</p>
                 ) : (
                   notifications.slice(0, 10).map(n => (
-                    <div key={n.id} className="notif-item" onClick={() => { navigate(`/rooms/${n.room_slug}`); setShowNotifs(false); }}>
+                    <div key={n.id} className="notif-item" onClick={() => { if (n.room_slug === null) return; navigate(`/rooms/${n.room_slug}`); setShowNotifs(false); }}>
                       <p className="notif-preview">{n.preview}</p>
                       <p className="notif-room">#{n.room_slug}</p>
                     </div>
