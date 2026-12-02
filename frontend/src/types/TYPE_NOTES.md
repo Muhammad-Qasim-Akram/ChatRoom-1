@@ -31,3 +31,11 @@ does not guard against `null` here.
   server-sent `message` frame (client omits message_id/username/timestamp and
   includes `client_message_id`/`attachments` to attach). They are typed as
   `ClientMessage` and `ServerMessage` separately to avoid an ambiguous union.
+
+## Room DTO — direct chat participant name (gap, not a disagreement)
+
+`RoomDto` has `id, name, slug, created_at, message_count, members_count, type`.
+There is no separate "other person's name" or participants field. The UI renders
+`room.name` for direct chats too (RoomsPage.jsx:136), so the `name` field doubles
+as the direct-chat peer name. The backend does not send a separate peer-name field,
+so nothing to type here — documented as a gap in case a peer-name field is added later.
