@@ -6,6 +6,7 @@ import {
 } from '../../api/chat';
 import type { RoomDto, UserSearchResultDto } from '../../types';
 import { ConversationItem } from './ConversationItem';
+import './ConversationList.css';
 
 interface ConversationListProps {
   onSelect: (slug: string) => void;

@@ -1,6 +1,7 @@
 import React from 'react';
 import { Phone, Video, Search, MoreVertical, ArrowLeft, Users, MessageSquare } from 'lucide-react';
 import type { RoomDetailDto } from '../../types';
+import './ConversationHeader.css';
 
 interface ConversationHeaderProps {
   room: RoomDetailDto | null;

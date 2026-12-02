@@ -2,6 +2,7 @@ import React from 'react';
 import { NavLink } from 'react-router-dom';
 import { MessageSquare, Users, Clock } from 'lucide-react';
 import type { RoomDto } from '../../types';
+import './ConversationItem.css';
 
 interface ConversationItemProps {
   room: RoomDto;

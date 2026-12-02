@@ -19,6 +19,7 @@ import type {
 import { MessageList } from './MessageList';
 import { MessageComposer } from './MessageComposer';
 import { ConversationHeader } from './ConversationHeader';
+import './ConversationView.css';
 
 interface ChatMessage {
   id: number;

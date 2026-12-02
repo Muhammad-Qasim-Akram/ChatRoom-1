@@ -4,6 +4,7 @@ import { useAuth } from '../../context/AuthContext';
 import { getNotifications, markNotificationsRead, getUnreadCount } from '../../api/chat';
 import type { NotificationDto } from '../../types';
 import { ConversationList } from './ConversationList';
+import './ConversationSidebar.css';
 
 interface ConversationSidebarProps {
   activeSlug: string | null;

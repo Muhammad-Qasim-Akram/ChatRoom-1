@@ -1,6 +1,7 @@
 import React from 'react';
 import type { AttachmentDto } from '../../types';
 import { MessageBubble } from './MessageBubble';
+import './MessageList.css';
 
 interface ChatMessage {
   id: number;

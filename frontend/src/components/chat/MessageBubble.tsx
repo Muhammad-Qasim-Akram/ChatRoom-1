@@ -1,5 +1,6 @@
 import React from 'react';
 import type { AttachmentDto } from '../../types';
+import './MessageBubble.css';
 
 interface MessageBubbleProps {
   message: {

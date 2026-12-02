@@ -1,7 +1,7 @@
 import React from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
-import { NavigationSidebar, MainContent } from './components/layout/NavigationSidebar';
+import { MainContent } from './components/layout/NavigationSidebar';
 import LoginPage from './pages/LoginPage';
 import RegisterPage from './pages/RegisterPage';
 import ForgotPasswordPage from './pages/ForgotPasswordPage';
@@ -41,9 +41,9 @@ export default function App() {
     <AuthProvider>
       <BrowserRouter>
         <div className="app-shell">
-          <NavigationSidebar />
           <MainContent>
             <Routes>
+              <Route path="/" element={<Navigate to="/rooms" replace />} />
               <Route path="/rooms" element={<RoomsPage />} />
               <Route path="/rooms/:slug" element={<ChatPage />} />
               <Route path="*" element={<Navigate to="/rooms" replace />} />

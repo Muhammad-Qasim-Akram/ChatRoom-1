@@ -1,6 +1,7 @@
 import React, { useRef } from 'react';
 import { Paperclip, Send } from 'lucide-react';
 import type { UploadRow, InterruptedUploadSession, PendingAttachment } from '../../types';
+import './MessageComposer.css';
 
 interface MessageComposerProps {
   connected: boolean;
