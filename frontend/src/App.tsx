@@ -5,7 +5,7 @@ import LoginPage from './pages/LoginPage';
 import RoomsPage from './pages/RoomsPage';
 import ChatPage from './pages/ChatPage';
 
-function ProtectedRoute({ children }) {
+function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
 
   if (loading) {
@@ -16,7 +16,7 @@ function ProtectedRoute({ children }) {
     return <Navigate to="/" replace />;
   }
 
-  return children;
+  return <>{children}</>;
 }
 
 export default function App() {

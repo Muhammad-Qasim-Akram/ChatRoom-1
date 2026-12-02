@@ -1,17 +1,34 @@
 import api from './api';
 import { createSHA256 } from 'hash-wasm';
+import type {
+  CompleteFileResponse,
+  DownloadResponse,
+  InitFileRequest,
+  InitFileResponse,
+  InterruptedUploadSession,
+  PartDto,
+  PartsResponse,
+  ResumeFileResponse,
+} from '../types';
 
 // ---- file upload / download API ----
 // The browser uploads each part DIRECTLY to storage (presigned url); the API only
 // mints urls and finishes the multipart upload. Files never pass through the API.
 
-export const initFile = (data) => api.post('/files/init', data).then(r => r.data);
-export const getFileParts = (id) => api.get(`/files/${id}/parts`).then(r => r.data);
-export const resumeFile = (id) => api.post(`/files/${id}/resume`, {}).then(r => r.data);
-export const completeFile = (id, parts) => api.post(`/files/${id}/complete`, { parts }).then(r => r.data);
-export const abortFile = (id) => api.post(`/files/${id}/abort`, {}).then(r => r.data);
-export const getDownloadUrl = (id) => api.get(`/files/${id}/download`).then(r => r.data);
-export const getThumbnailUrl = (id) => api.get(`/files/${id}/thumbnail`).then(r => r.data);
+export const initFile = (data: InitFileRequest) =>
+  api.post<InitFileResponse>('/files/init', data).then((r) => r.data);
+export const getFileParts = (id: number) =>
+  api.get<PartsResponse>(`/files/${id}/parts`).then((r) => r.data);
+export const resumeFile = (id: number) =>
+  api.post<ResumeFileResponse>(`/files/${id}/resume`, {}).then((r) => r.data);
+export const completeFile = (id: number, parts: PartDto[]) =>
+  api.post<CompleteFileResponse>(`/files/${id}/complete`, { parts }).then((r) => r.data);
+export const abortFile = (id: number) =>
+  api.post(`/files/${id}/abort`, {}).then((r) => r.data);
+export const getDownloadUrl = (id: number) =>
+  api.get<DownloadResponse>(`/files/${id}/download`).then((r) => r.data);
+export const getThumbnailUrl = (id: number) =>
+  api.get<{ url: string }>(`/files/${id}/thumbnail`).then((r) => r.data);
 
 // Files under this size skip hashing (and are never dedup targets). Keep in sync
 // with Storage:Limits:MinHashSkipBytes on the server (default 512 KB).
@@ -20,7 +37,14 @@ const MIN_HASH = 512 * 1024;
 // Phase 3: client-side "Standard" compression. Resize longest side to <=1600px,
 // re-encode WebP q0.8 (JPEG fallback), which also strips EXIF/GPS. Skips animated
 // GIF, non-images, and images already under 200 KB.
-export async function compressImage(file) {
+interface CompressResult {
+  file: File;
+  changed: boolean;
+  origSize?: number;
+  finalSize?: number;
+}
+
+export async function compressImage(file: File): Promise<CompressResult> {
   if (!file.type || !file.type.startsWith('image/')) return { file, changed: false };
   if (file.type === 'image/gif') return { file, changed: false };
   if (file.size < 200 * 1024) return { file, changed: false };
@@ -34,21 +58,24 @@ export async function compressImage(file) {
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
-  canvas.getContext('2d').drawImage(bitmap, 0, 0, w, h);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return { file, changed: false };
+  ctx.drawImage(bitmap, 0, 0, w, h);
   bitmap.close && bitmap.close();
 
-  let blob = await new Promise(res => canvas.toBlob(res, 'image/webp', 0.8));
+  let blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, 'image/webp', 0.8));
   if (!blob || blob.type !== 'image/webp') {
-    blob = await new Promise(res => canvas.toBlob(res, 'image/jpeg', 0.8));
+    blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, 'image/jpeg', 0.8));
   }
   const ext = blob && blob.type === 'image/webp' ? '.webp' : '.jpg';
   const name = file.name.replace(/\.[^.]+$/, '') + ext;
+  if (!blob) return { file, changed: false };
   const out = new File([blob], name, { type: (blob && blob.type) || 'image/jpeg' });
   return { file: out, changed: true, origSize: file.size, finalSize: out.size };
 }
 
 // SHA-256 of a small blob (used for the possession proof ranges).
-async function sha256Hex(blob) {
+async function sha256Hex(blob: Blob): Promise<string> {
   const h = await createSHA256();
   h.init();
   h.update(new Uint8Array(await blob.arrayBuffer()));
@@ -56,24 +83,35 @@ async function sha256Hex(blob) {
 }
 
 // Stream-hash a file in a Web Worker. onProgress(0..1).
-function hashFile(file, onProgress) {
+function hashFile(file: File, onProgress?: (progress: number) => void): Promise<string> {
   return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL('../workers/hash.worker.js', import.meta.url));
+    const worker = new Worker(
+      new URL('../workers/hash.worker.ts', import.meta.url)
+    );
     worker.onmessage = (e) => {
-      const d = e.data;
-      if (d.type === 'progress') { onProgress && onProgress(d.progress); }
-      else if (d.type === 'done') { worker.terminate(); resolve(d.sha256); }
-      else if (d.type === 'error') { worker.terminate(); reject(new Error(d.error)); }
+      const d = e.data as { type: string; progress?: number; sha256?: string; error?: string };
+      if (d.type === 'progress') {
+        onProgress && onProgress(d.progress!);
+      } else if (d.type === 'done') {
+        worker.terminate();
+        resolve(d.sha256!);
+      } else if (d.type === 'error') {
+        worker.terminate();
+        reject(new Error(d.error!));
+      }
     };
-    worker.onerror = () => { worker.terminate(); reject(new Error('hash worker error')); };
+    worker.onerror = () => {
+      worker.terminate();
+      reject(new Error('hash worker error'));
+    };
     worker.postMessage({ file });
   });
 }
 
 // PUT one part to a presigned url, retrying up to `attempts` times. Resolves with the ETag.
-function putPart(url, blob, attempts = 3, signal) {
+function putPart(url: string, blob: Blob, attempts = 3, signal?: AbortSignal): Promise<string> {
   return new Promise((resolve, reject) => {
-    const tryOnce = (left) => {
+    const tryOnce = (left: number) => {
       if (signal && signal.aborted) {
         reject(new Error('aborted'));
         return;
@@ -84,7 +122,7 @@ function putPart(url, blob, attempts = 3, signal) {
       const cleanup = () => {
         if (signal) signal.removeEventListener('abort', onAbort);
       };
-      const finish = (callback, value) => {
+      const finish = (callback: (value: unknown) => void, value: unknown) => {
         if (settled) return;
         settled = true;
         cleanup();
@@ -95,12 +133,15 @@ function putPart(url, blob, attempts = 3, signal) {
       xhr.open('PUT', url);
       xhr.timeout = 120000;
       xhr.onload = () => {
+        const etag = xhr.getResponseHeader('ETag');
         if (xhr.status >= 200 && xhr.status < 300) {
-          const etag = xhr.getResponseHeader('ETag');
           if (!etag) {
-            finish(reject, new Error('Storage CORS must expose the ETag response header.'));
+            finish(
+              reject,
+              new Error('Storage CORS must expose the ETag response header.')
+            );
           } else {
-            finish(resolve, etag);
+            finish((v: unknown) => resolve(v as string), etag);
           }
         } else if (left > 0) {
           cleanup();
@@ -136,7 +177,11 @@ function putPart(url, blob, attempts = 3, signal) {
 }
 
 // Run `worker` over `items` with at most `concurrency` in flight.
-async function runPool(items, worker, concurrency = 3) {
+async function runPool<T>(
+  items: T[],
+  worker: (item: T, index: number) => Promise<unknown>,
+  concurrency = 3
+): Promise<unknown[]> {
   const results = new Array(items.length);
   let cursor = 0;
   async function next() {
@@ -145,19 +190,48 @@ async function runPool(items, worker, concurrency = 3) {
       results[i] = await worker(items[i], i);
     }
   }
-  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, next));
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, items.length) }, next)
+  );
   return results;
+}
+
+// Upload callbacks for uploadFile.
+interface UploadCallbacks {
+  onProgress?: (progress: number) => void;
+  signal?: AbortSignal;
+  onChecking?: (progress: number) => void;
+  onUploadId?: (uploadId: number) => void;
+  onUploadSession?: (session: { uploadId: number; partSize: number }) => void;
+  resumeSession?: InterruptedUploadSession | null;
 }
 
 // Upload a file in 8MB parts, with 3 parallel requests and 3 retries per part.
 // callbacks.resumeSession supplies persisted metadata to continue an existing upload.
 // Returns { uploadId, fileId, dedup, skippedParts }. Throws if aborted or on failure.
-export async function uploadFile(file, roomId, callbacks = {}) {
-  const { onProgress, signal, onChecking, onUploadId, onUploadSession, resumeSession } = callbacks;
-  let uploadId;
-  let partSize;
-  let urlByPart = {};
-  const etags = {};
+export async function uploadFile(
+  file: File,
+  roomId: number,
+  callbacks: UploadCallbacks = {}
+): Promise<{
+  uploadId: number;
+  fileId: number;
+  status?: string;
+  dedup: boolean;
+  skippedParts: number;
+}> {
+  const {
+    onProgress,
+    signal,
+    onChecking,
+    onUploadId,
+    onUploadSession,
+    resumeSession,
+  } = callbacks;
+  let uploadId: number;
+  let partSize: number;
+  const urlByPart: Record<number, string> = {};
+  const etags: Record<number, string> = {};
   let loaded = 0;
   let skippedParts = 0;
 
@@ -165,15 +239,23 @@ export async function uploadFile(file, roomId, callbacks = {}) {
     uploadId = resumeSession.uploadId;
     if (onUploadId) onUploadId(uploadId);
     const resumed = await resumeFile(uploadId);
-    if (resumed.file_name !== file.name || resumed.size !== file.size || resumed.part_size !== resumeSession.partSize) {
+    if (
+      resumed.file_name !== file.name ||
+      resumed.size !== file.size ||
+      resumed.part_size !== resumeSession.partSize
+    ) {
       const error = new Error('Selected file does not match the saved upload.');
-      error.code = 'resume-mismatch';
+      (error as { code?: string }).code = 'resume-mismatch';
       throw error;
     }
 
     partSize = resumed.part_size;
-    resumed.uploaded_parts.forEach(part => { etags[part.part_number] = part.etag; });
-    resumed.missing_parts.forEach(part => { urlByPart[part.part_number] = part.url; });
+    resumed.uploaded_parts.forEach((part) => {
+      etags[part.part_number] = part.etag;
+    });
+    resumed.missing_parts.forEach((part) => {
+      urlByPart[part.part_number] = part.url;
+    });
     skippedParts = resumed.uploaded_parts.length;
     loaded = resumed.uploaded_parts.reduce((total, part) => {
       const start = (part.part_number - 1) * partSize;
@@ -181,42 +263,54 @@ export async function uploadFile(file, roomId, callbacks = {}) {
     }, 0);
   } else {
     // Phase 2: hash large files so the server can dedup.
-    let sha;
+    let sha: string | undefined;
     if (file.size >= MIN_HASH) {
       sha = await hashFile(file, onChecking);
       if (signal && signal.aborted) throw new Error('aborted');
     }
 
-    const init = await initFile({ name: file.name, size: file.size, mime: file.type, room_id: roomId, sha256: sha });
+    const init = await initFile({
+      name: file.name,
+      size: file.size,
+      mime: file.type,
+      room_id: roomId,
+      sha256: sha,
+    });
     uploadId = init.upload_id;
     if (onUploadId) onUploadId(uploadId);
     if (signal && signal.aborted) throw new Error('aborted');
 
     // Dedup hit: prove possession of the challenged ranges, then it's ready to send.
     if (init.dedup) {
-      const proofs = [];
+      const proofs: { offset: number; length: number; sha256: string }[] = [];
       for (const r of init.ranges) {
         if (signal && signal.aborted) throw new Error('aborted');
-        const hex = await sha256Hex(file.slice(r.offset, r.offset + r.length));
+        const hex = await sha256Hex(
+          file.slice(r.offset, r.offset + r.length)
+        );
         proofs.push({ offset: r.offset, length: r.length, sha256: hex });
       }
       if (signal && signal.aborted) throw new Error('aborted');
       await api.post(`/files/${uploadId}/possession`, { proofs });
-      return { uploadId, fileId: init.file_id, dedup: true, skippedParts: 0 };
+      return { uploadId, fileId: init.file_id!, dedup: true, skippedParts: 0 };
     }
 
     partSize = init.part_size;
-    init.parts.forEach(part => { urlByPart[part.part_number] = part.url; });
+    init.parts.forEach((part) => {
+      urlByPart[part.part_number] = part.url;
+    });
     if (onUploadSession) onUploadSession({ uploadId, partSize });
   }
 
   if (signal && signal.aborted) throw new Error('aborted');
   const partCount = Math.max(1, Math.ceil(file.size / partSize));
-  const missing = Object.keys(urlByPart).map(Number).sort((a, b) => a - b);
+  const missing = Object.keys(urlByPart)
+    .map(Number)
+    .sort((a, b) => a - b);
   const report = () => onProgress && onProgress(Math.min(1, loaded / file.size));
   report();
 
-  await runPool(missing, async (partNumber) => {
+  await runPool(missing, async (partNumber: number) => {
     if (signal && signal.aborted) throw new Error('aborted');
     const start = (partNumber - 1) * partSize;
     const blob = file.slice(start, Math.min(start + partSize, file.size));
@@ -229,10 +323,16 @@ export async function uploadFile(file, roomId, callbacks = {}) {
 
   report();
   const parts = Object.keys(etags)
-    .map(n => ({ part_number: Number(n), etag: etags[n] }))
+    .map((n) => ({ part_number: Number(n), etag: etags[Number(n)] }))
     .sort((a, b) => a.part_number - b.part_number);
   if (parts.length !== partCount) throw new Error('multipart session is missing parts');
 
   const doneResp = await completeFile(uploadId, parts);
-  return { uploadId, fileId: doneResp.file_id, status: doneResp.status, dedup: false, skippedParts };
+  return {
+    uploadId,
+    fileId: doneResp.file_id,
+    status: doneResp.status,
+    dedup: false,
+    skippedParts,
+  };
 }

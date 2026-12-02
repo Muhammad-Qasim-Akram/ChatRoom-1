@@ -1,10 +1,17 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
+import type { UserResponse } from '../types';
 
-const AuthContext = createContext(null);
+const AuthContext = createContext<{
+  user: UserResponse | null;
+  accessToken: string | null;
+  login: (userData: UserResponse, tokens: { access: string; refresh: string }) => void;
+  logout: () => void;
+  loading: boolean;
+} | null>(null);
 
-export function AuthProvider({ children }) {
-  const [user, setUser] = useState(null);
-  const [accessToken, setAccessToken] = useState(null);
+export function AuthProvider({ children }: { children: React.ReactNode }) {
+  const [user, setUser] = useState<UserResponse | null>(null);
+  const [accessToken, setAccessToken] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -13,13 +20,16 @@ export function AuthProvider({ children }) {
 
     if (savedToken && savedUser) {
       setAccessToken(savedToken);
-      setUser(JSON.parse(savedUser));
+      setUser(JSON.parse(savedUser) as UserResponse);
     }
 
     setLoading(false);
   }, []);
 
-  const login = (userData, tokens) => {
+  const login = (
+    userData: UserResponse,
+    tokens: { access: string; refresh: string }
+  ) => {
     setUser(userData);
     setAccessToken(tokens.access);
 
@@ -45,5 +55,7 @@ export function AuthProvider({ children }) {
 }
 
 export function useAuth() {
-  return useContext(AuthContext);
+  const ctx = useContext(AuthContext);
+  if (!ctx) throw new Error('useAuth must be used within an AuthProvider');
+  return ctx;
 }
