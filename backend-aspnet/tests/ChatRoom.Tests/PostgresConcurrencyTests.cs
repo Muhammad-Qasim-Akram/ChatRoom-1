@@ -3,11 +3,14 @@ using System.Text;
 using System.Text.Json;
 using ChatRoom.Api.Data;
 using ChatRoom.Api.Data.Entities;
+using ChatRoom.Api.BackgroundServices;
 using ChatRoom.Api.Dtos;
 using ChatRoom.Api.Realtime;
 using ChatRoom.Api.Services;
 using ChatRoom.Api.Storage;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Npgsql;
 
@@ -31,7 +34,7 @@ public class PostgresConcurrencyTests : IAsyncLifetime
     private long _userId;
     private long _roomId;
     private readonly IRoomConnectionManager _manager = new WebSocketRoomConnectionManager();
-    private readonly IFileStorage _storage = new FakeFileStorage();
+    private readonly FakeFileStorage _storage = new();
     private readonly IOptions<StorageOptions> _opts = Options.Create(new StorageOptions
     {
         Limits = new StorageOptions.LimitsOptions { MinHashSkipBytes = 0 },
@@ -41,8 +44,37 @@ public class PostgresConcurrencyTests : IAsyncLifetime
         SigningKey = "test-possession-key",
     });
 
-    private AppDbContext NewContext()
-        => new(new DbContextOptionsBuilder<AppDbContext>().UseNpgsql(_conn).Options);
+    private AppDbContext NewContext(string? applicationName = null)
+    {
+        var connectionString = string.IsNullOrEmpty(applicationName)
+            ? _conn
+            : new NpgsqlConnectionStringBuilder(_conn) { ApplicationName = applicationName }.ConnectionString;
+        return new(new DbContextOptionsBuilder<AppDbContext>().UseNpgsql(connectionString).Options);
+    }
+
+    private async Task<bool> IsWaitingOnSqlAsync(string applicationName, string sqlFragment)
+    {
+        await using var connection = new NpgsqlConnection(_conn);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity " +
+            "WHERE application_name = @app AND state = 'active' AND wait_event_type = 'Lock' " +
+            "AND query ILIKE @query)", connection);
+        command.Parameters.AddWithValue("app", applicationName);
+        command.Parameters.AddWithValue("query", $"%{sqlFragment}%");
+        return (bool)(await command.ExecuteScalarAsync())!;
+    }
+
+    private async Task<bool> WaitForSqlLockAsync(string applicationName, string sqlFragment)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (await IsWaitingOnSqlAsync(applicationName, sqlFragment)) return true;
+            await Task.Delay(50);
+        }
+        return false;
+    }
 
     public async Task InitializeAsync()
     {
@@ -210,5 +242,86 @@ public class PostgresConcurrencyTests : IAsyncLifetime
         Assert.NotNull(file);
         Assert.Equal(0, file!.RefCount);
         Assert.Equal(0, await db2.MessageAttachments.CountAsync(a => a.FileId == fileId));
+    }
+
+    [Fact]
+    public async Task CleanupVsDedup_DedupWinsRowLock_OrphanIsPreserved()
+    {
+        var data = Encoding.ASCII.GetBytes(new string('d', 700));
+        var sha = Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant();
+        const string key = "cleanup-dedup-race";
+        long fileId;
+        using (var db = NewContext())
+        {
+            var file = new StoredFile
+            {
+                Sha256 = sha,
+                Size = data.Length,
+                DetectedMime = "application/octet-stream",
+                StorageKey = key,
+                Status = StoredFileStatus.Verified,
+                RefCount = 0,
+                ZeroSince = DateTime.UtcNow.AddHours(-25),
+                CreatedAt = DateTime.UtcNow.AddHours(-25),
+            };
+            db.StoredFiles.Add(file);
+            await db.SaveChangesAsync();
+            fileId = file.Id;
+        }
+        _storage.PutObject(key, data);
+
+        var dedupApp = "dedup-lock-" + Guid.NewGuid().ToString("N");
+        var cleanupApp = "cleanup-lock-" + Guid.NewGuid().ToString("N");
+        var cleanupConnection = new NpgsqlConnectionStringBuilder(_conn) { ApplicationName = cleanupApp }.ConnectionString;
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddScoped(_ => new AppDbContext(
+            new DbContextOptionsBuilder<AppDbContext>().UseNpgsql(cleanupConnection).Options));
+        services.AddSingleton<IFileStorage>(_storage);
+        using var provider = services.BuildServiceProvider();
+        var cleanup = new UploadCleanupService(
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            NullLogger<UploadCleanupService>.Instance);
+
+        await using var lockConnection = new NpgsqlConnection(_conn);
+        await lockConnection.OpenAsync();
+        await using var lockTransaction = await lockConnection.BeginTransactionAsync();
+        await using (var lockCommand = new NpgsqlCommand(
+                         "SELECT id FROM stored_files WHERE id = @id FOR UPDATE", lockConnection, lockTransaction))
+        {
+            lockCommand.Parameters.AddWithValue("id", fileId);
+            await lockCommand.ExecuteScalarAsync();
+        }
+
+        var dedupTask = Task.Run(async () =>
+        {
+            await using var db = NewContext(dedupApp);
+            return await NewFiles(db).InitAsync(_userId, new InitFileRequest
+            {
+                Name = "same.bin",
+                Size = data.Length,
+                Mime = "application/octet-stream",
+                RoomId = _roomId,
+                Sha256 = sha,
+            }, CancellationToken.None);
+        });
+        var dedupWaited = await WaitForSqlLockAsync(dedupApp, "UPDATE stored_files SET zero_since = NULL");
+
+        var cleanupTask = cleanup.CleanupOnceAsync(CancellationToken.None);
+        var cleanupWaited = await WaitForSqlLockAsync(cleanupApp, "FOR UPDATE");
+
+        await lockTransaction.CommitAsync();
+        var dedup = await dedupTask;
+        await cleanupTask;
+
+        Assert.True(dedupWaited, "dedup did not block on the held stored_files row lock");
+        Assert.True(cleanupWaited, "cleanup did not block on the held stored_files row lock");
+        Assert.True(dedup.Dedup);
+        await using var verify = NewContext();
+        var surviving = await verify.StoredFiles.FindAsync(fileId);
+        Assert.NotNull(surviving);
+        Assert.Equal(0, surviving!.RefCount);
+        Assert.Null(surviving.ZeroSince);
+        Assert.True(_storage.HasObject(key));
     }
 }

@@ -73,6 +73,7 @@ public class UploadCleanupService : BackgroundService
         // 2) Stored files whose ref_count has been 0 for > 24h. Thumbnails (referenced via
         //    thumbnail_file_id) are excluded so they live as long as their parent attachment.
         var orphans = await db.StoredFiles
+            .AsNoTracking()
             .Where(f => f.RefCount == 0 && f.ZeroSince != null && f.ZeroSince < cutoff
                         && f.Status != StoredFileStatus.Rejected
                         && !db.MessageAttachments.Any(a => a.ThumbnailFileId == f.Id))
@@ -84,17 +85,37 @@ public class UploadCleanupService : BackgroundService
             // concurrent dedup hit (which clears zero_since / bumps ref_count) can't be lost.
             await using var tx = await db.Database.BeginTransactionAsync(ct);
 
-            StoredFile? locked = isNpgsql
-                ? await db.StoredFiles.FromSqlRaw("SELECT * FROM stored_files WHERE id = {0} FOR UPDATE").FirstOrDefaultAsync(ct)
-                : await db.StoredFiles.FirstOrDefaultAsync(x => x.Id == f.Id, ct);
+            var locked = isNpgsql
+                ? await db.StoredFiles.FromSqlRaw(
+                        "SELECT * FROM stored_files WHERE id = {0} FOR UPDATE", f.Id)
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(ct)
+                : await db.StoredFiles.AsNoTracking()
+                    .Where(x => x.Id == f.Id)
+                    .FirstOrDefaultAsync(ct);
 
             if (locked is not null && locked.RefCount == 0 && locked.ZeroSince is not null && locked.ZeroSince < cutoff)
             {
                 // Delete the storage object FIRST, then the row.
-                try { await storage.DeleteAsync(locked.StorageKey, ct); }
-                catch (Exception ex) { _logger.LogWarning(ex, "Delete failed for file {Id}", locked.Id); }
-                db.StoredFiles.Remove(locked);
-                await db.SaveChangesAsync(ct);
+                try
+                {
+                    await storage.DeleteAsync(locked.StorageKey, ct);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Delete failed for file {Id}", locked.Id);
+                    await tx.RollbackAsync(ct);
+                    continue;
+                }
+
+                await db.StoredFiles
+                    .Where(x => x.Id == locked.Id && x.RefCount == 0 &&
+                                x.ZeroSince != null && x.ZeroSince < cutoff)
+                    .ExecuteDeleteAsync(ct);
             }
 
             await tx.CommitAsync(ct);

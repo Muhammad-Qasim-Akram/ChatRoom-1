@@ -75,6 +75,27 @@ public class FileSharingTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Complete_OtherUsersUpload_NonMember_404()
+    {
+        var (aliceTok, _, _) = await RegAsync("alice");
+        var (carolTok, _, _) = await RegAsync("carol");
+        var alice = await AuthedAsync(aliceTok);
+        var carol = await AuthedAsync(carolTok);
+        var roomId = await CreateRoomAsync(alice, "Secret", "private");
+
+        var init = await (await alice.PostAsJsonAsync("/api/files/init",
+            new { name = "a.bin", size = 4, mime = "application/octet-stream", room_id = roomId }))
+            .Content.ReadFromJsonAsync<JsonElement>();
+        var uploadId = init.GetProperty("upload_id").GetInt64();
+        var parts = await carol.GetAsync($"/api/files/{uploadId}/parts");
+        Assert.Equal(HttpStatusCode.NotFound, parts.StatusCode);
+        var complete = await carol.PostAsJsonAsync($"/api/files/{uploadId}/complete",
+            new { parts = new[] { new { part_number = 1, etag = "e" } } });
+
+        Assert.Equal(HttpStatusCode.NotFound, complete.StatusCode);
+    }
+
+    [Fact]
     public async Task Init_SizeLimit_Exceeded_400()
     {
         Environment.SetEnvironmentVariable("Storage__Limits__MaxFileSize", "10");
@@ -142,6 +163,8 @@ public class FileSharingTests : IAsyncLifetime
         var stored = await db.StoredFiles.FirstOrDefaultAsync(f => f.Id == fileId);
         Assert.Equal(StoredFileStatus.Pending, stored!.Status);
         Assert.Equal("image/png", stored.DetectedMime);
+        Assert.Equal(0, stored.RefCount);
+        Assert.NotNull(stored.ZeroSince);
     }
 
     [Fact]
@@ -221,6 +244,7 @@ public class FileSharingTests : IAsyncLifetime
             db.MessageAttachments.Add(new MessageAttachment { MessageId = msg.Id, FileId = fileId, OriginalName = "ok.png", Kind = "image" });
             var stored = await db.StoredFiles.FirstOrDefaultAsync(f => f.Id == fileId);
             stored!.RefCount = 1;
+            stored.ZeroSince = null;
             await db.SaveChangesAsync();
             messageId = msg.Id;
         }
@@ -230,11 +254,14 @@ public class FileSharingTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
 
         // Sender deletes; ref_count drops to 0.
+        var deleteStartedAt = DateTime.UtcNow;
         var del = await alice.DeleteAsync($"/api/chat/messages/{messageId}");
         Assert.Equal(HttpStatusCode.OK, del.StatusCode);
         using (var db = _factory.CreateContext())
         {
-            Assert.Equal(0, (await db.StoredFiles.FirstOrDefaultAsync(f => f.Id == fileId))!.RefCount);
+            var stored = await db.StoredFiles.FirstOrDefaultAsync(f => f.Id == fileId);
+            Assert.Equal(0, stored!.RefCount);
+            Assert.True(stored.ZeroSince >= deleteStartedAt);
             Assert.Empty(db.MessageAttachments.Where(a => a.MessageId == messageId));
         }
 
@@ -282,7 +309,11 @@ public class FileSharingTests : IAsyncLifetime
         var attachmentId = atts[0].GetProperty("id").GetInt64();
 
         using (var db = _factory.CreateContext())
-            Assert.Equal(1, (await db.StoredFiles.AsNoTracking().FirstOrDefaultAsync(f => f.Id == fileId))!.RefCount);
+        {
+            var stored = await db.StoredFiles.AsNoTracking().FirstOrDefaultAsync(f => f.Id == fileId);
+            Assert.Equal(1, stored!.RefCount);
+            Assert.Null(stored.ZeroSince);
+        }
 
         var history = await (await alice.GetAsync($"/api/chat/rooms/{slug}/"))
             .Content.ReadFromJsonAsync<JsonElement>();
@@ -312,21 +343,41 @@ public class FileSharingTests : IAsyncLifetime
         var (tok, userId, _) = await RegAsync("alice");
         var client = await AuthedAsync(tok);
         var roomId = await CreateRoomAsync(client, "G");
+        var init = await (await client.PostAsJsonAsync("/api/files/init",
+           new { name = "abandoned.bin", size = 5, mime = "application/octet-stream", room_id = roomId }))
+           .Content.ReadFromJsonAsync<JsonElement>();
+        var uploadId = init.GetProperty("upload_id").GetInt64();
+        var uploadKey = _factory.Storage.LastKey!;
+        Assert.True(_factory.Storage.HasUpload(uploadKey));
         using (var db = _factory.CreateContext())
         {
-            db.FileUploads.Add(new FileUpload
-            {
-                UserId = userId, RoomId = roomId, StorageKey = "k1", Size = 5,
-                Status = FileUploadStatus.Pending, CreatedAt = DateTime.UtcNow.AddHours(-25),
-            });
-db.StoredFiles.Add(new StoredFile
+           var upload = await db.FileUploads.FindAsync(uploadId);
+           Assert.NotNull(upload);
+           Assert.Equal(userId, upload!.UserId);
+           upload.CreatedAt = DateTime.UtcNow.AddHours(-25);
+           db.StoredFiles.Add(new StoredFile
             {
                 Sha256 = "abc", Size = 5, DetectedMime = "image/png", StorageKey = "k2",
                 Status = StoredFileStatus.Pending, RefCount = 0,
                 ZeroSince = DateTime.UtcNow.AddHours(-25), CreatedAt = DateTime.UtcNow.AddHours(-25),
             });
+           db.StoredFiles.Add(new StoredFile
+           {
+               Sha256 = "recent", Size = 5, DetectedMime = "image/png", StorageKey = "k3",
+               Status = StoredFileStatus.Pending, RefCount = 0,
+               ZeroSince = DateTime.UtcNow, CreatedAt = DateTime.UtcNow.AddHours(-25),
+           });
+           db.StoredFiles.Add(new StoredFile
+           {
+               Sha256 = "referenced", Size = 5, DetectedMime = "image/png", StorageKey = "k4",
+               Status = StoredFileStatus.Verified, RefCount = 1,
+               ZeroSince = null, CreatedAt = DateTime.UtcNow.AddHours(-25),
+           });
             await db.SaveChangesAsync();
         }
+       _factory.Storage.PutObject("k2", new byte[] { 1 });
+       _factory.Storage.PutObject("k3", new byte[] { 1 });
+       _factory.Storage.PutObject("k4", new byte[] { 1 });
 
         using var scope = _factory.Services.CreateScope();
         var cleanup = scope.ServiceProvider.GetServices<IHostedService>().OfType<UploadCleanupService>().First();
@@ -334,6 +385,41 @@ db.StoredFiles.Add(new StoredFile
 
         using var db2 = _factory.CreateContext();
         Assert.All(db2.FileUploads, u => Assert.Equal(FileUploadStatus.Aborted, u.Status));
-        Assert.Empty(db2.StoredFiles);
+        Assert.False(_factory.Storage.HasUpload(uploadKey));
+        Assert.DoesNotContain(db2.StoredFiles, f => f.StorageKey == "k2");
+        Assert.Contains(db2.StoredFiles, f => f.StorageKey == "k3");
+        Assert.Contains(db2.StoredFiles, f => f.StorageKey == "k4");
+        Assert.False(_factory.Storage.HasObject("k2"));
+        Assert.True(_factory.Storage.HasObject("k3"));
+        Assert.True(_factory.Storage.HasObject("k4"));
+    }
+
+    [Fact]
+    public async Task Cleanup_RetainsStoredFile_WhenObjectDeleteFails()
+    {
+        var (tok, _, _) = await RegAsync("alice");
+        using var client = await AuthedAsync(tok);
+        var roomId = await CreateRoomAsync(client, "G");
+        const string key = "delete-fails";
+        using (var db = _factory.CreateContext())
+        {
+            db.StoredFiles.Add(new StoredFile
+            {
+                Sha256 = "old", Size = 1, DetectedMime = "application/octet-stream",
+                StorageKey = key, Status = StoredFileStatus.Verified, RefCount = 0,
+                ZeroSince = DateTime.UtcNow.AddHours(-25), CreatedAt = DateTime.UtcNow.AddHours(-25),
+            });
+            await db.SaveChangesAsync();
+        }
+        _factory.Storage.PutObject(key, new byte[] { 1 });
+        _factory.Storage.FailDeletes = true;
+
+        using var scope = _factory.Services.CreateScope();
+        var cleanup = scope.ServiceProvider.GetServices<IHostedService>().OfType<UploadCleanupService>().First();
+        await cleanup.CleanupOnceAsync(CancellationToken.None);
+
+        using var db2 = _factory.CreateContext();
+        Assert.Contains(db2.StoredFiles, f => f.StorageKey == key);
+        Assert.True(_factory.Storage.HasObject(key));
     }
 }

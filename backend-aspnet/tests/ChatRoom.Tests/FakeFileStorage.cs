@@ -13,6 +13,10 @@ public class FakeFileStorage : IFileStorage
     public string? LastKey { get; private set; }
     public string? LastUploadId { get; private set; }
     public string? LastPresignKey { get; private set; }
+    public bool FailDeletes { get; set; }
+
+    public bool HasObject(string key) => _objects.ContainsKey(key);
+    public bool HasUpload(string key) => _uploads.ContainsKey(key);
 
     private class UploadState
     {
@@ -80,6 +84,7 @@ public class FakeFileStorage : IFileStorage
 
     public Task DeleteAsync(string key, CancellationToken ct)
     {
+        if (FailDeletes) throw new IOException("Simulated storage delete failure");
         _objects.Remove(key);
         _uploads.Remove(key);
         return Task.CompletedTask;
