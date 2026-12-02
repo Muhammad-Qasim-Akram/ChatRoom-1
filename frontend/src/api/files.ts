@@ -274,7 +274,7 @@ export async function uploadFile(
       size: file.size,
       mime: file.type,
       room_id: roomId,
-      sha256: sha ?? null,
+      sha256: sha,
     });
     uploadId = init.upload_id;
     if (onUploadId) onUploadId(uploadId);

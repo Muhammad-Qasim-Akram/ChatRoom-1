@@ -8,7 +8,7 @@ export interface InitFileRequest {
   size: number;
   mime: string;
   room_id: number;
-  sha256: string | null; // C# string? -> nullable (Phase 2 optional)
+  sha256?: string | null; // C# string? -> nullable; omitted when undefined (matches original JS behavior)
 }
 
 export interface CompleteFileRequest {
