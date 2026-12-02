@@ -9,6 +9,12 @@ export const loginUser = (data: LoginRequest) => {
   return api.post<TokenResponse>('/auth/login/', data);
 };
 
-export const getProfile = () => {
-  return api.get<UserResponse>('/auth/profile/');
+export const logoutUser = (refresh: string) => {
+  return api.post('/auth/logout/', { refresh });
+};
+
+export const getProfile = (accessToken?: string) => {
+  return api.get<UserResponse>('/auth/profile/', accessToken
+    ? { headers: { Authorization: `Bearer ${accessToken}` } }
+    : undefined);
 };

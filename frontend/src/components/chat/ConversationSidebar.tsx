@@ -1,6 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Bell, Users } from 'lucide-react';
-import { useAuth } from '../../context/AuthContext';
+import { Bell } from 'lucide-react';
 import { getNotifications, markNotificationsRead, getUnreadCount } from '../../api/chat';
 import type { NotificationDto } from '../../types';
 import { ConversationList } from './ConversationList';
@@ -12,7 +11,6 @@ interface ConversationSidebarProps {
 }
 
 export function ConversationSidebar({ activeSlug, onSelect }: ConversationSidebarProps) {
-  const { user, logout } = useAuth();
   const [notifications, setNotifications] = useState<NotificationDto[]>([]);
   const [unreadCount, setUnreadCount] = useState<number>(0);
   const [showNotifs, setShowNotifs] = useState<boolean>(false);
@@ -46,11 +44,6 @@ export function ConversationSidebar({ activeSlug, onSelect }: ConversationSideba
     }
   };
 
-  const handleLogout = () => {
-    logout();
-    onSelect('/');
-  };
-
   return (
     <aside className="conversation-sidebar">
       <div className="sidebar-header">
@@ -62,9 +55,6 @@ export function ConversationSidebar({ activeSlug, onSelect }: ConversationSideba
           <button className="notif-btn" onClick={handleBellClick}>
             <Bell size={18} />
             {unreadCount > 0 && <span className="unread-badge-small">{unreadCount}</span>}
-          </button>
-          <button className="menu-btn" title="More">
-            <Users size={18} />
           </button>
         </div>
       </div>
@@ -94,13 +84,6 @@ export function ConversationSidebar({ activeSlug, onSelect }: ConversationSideba
       )}
 
       <ConversationList onSelect={onSelect} activeSlug={activeSlug} />
-
-      <div className="sidebar-footer">
-        <span className="sidebar-user-name">{user?.username ?? 'User'}</span>
-        <button className="logout-btn" onClick={handleLogout}>
-          Sign out
-        </button>
-      </div>
     </aside>
   );
 }

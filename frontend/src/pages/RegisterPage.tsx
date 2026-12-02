@@ -5,14 +5,12 @@ import type { RegisterRequest } from '../types';
 import { Lock, Eye, EyeOff } from 'lucide-react';
 
 export default function RegisterPage() {
-  const [name, setName] = useState<string>('');
   const [username, setUsername] = useState<string>('');
   const [email, setEmail] = useState<string>('');
   const [password, setPassword] = useState<string>('');
   const [confirmPassword, setConfirmPassword] = useState<string>('');
   const [showPassword, setShowPassword] = useState<boolean>(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState<boolean>(false);
-  const [agreeTerms, setAgreeTerms] = useState<boolean>(false);
   const [error, setError] = useState<string>('');
   const [success, setSuccess] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(false);
@@ -88,18 +86,6 @@ export default function RegisterPage() {
               )}
 
               <div className="field">
-                <label>Full name</label>
-                <input
-                  type="text"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="Ahmed Raza"
-                  required
-                  autoFocus
-                />
-              </div>
-
-              <div className="field">
                 <label>Username</label>
                 <input
                   type="text"
@@ -107,6 +93,7 @@ export default function RegisterPage() {
                   onChange={(e) => setUsername(e.target.value)}
                   placeholder="ahmedraza"
                   required
+                  autoFocus
                 />
               </div>
 
@@ -187,36 +174,12 @@ export default function RegisterPage() {
                 )}
               </div>
 
-              <div className="field terms-row">
-                <label className="checkbox-label">
-                  <input
-                    type="checkbox"
-                    checked={agreeTerms}
-                    onChange={(e) => setAgreeTerms(e.target.checked)}
-                  />
-                  I agree to the{' '}
-                  <Link to="/terms" className="terms-link">
-                    Terms of Service
-                  </Link>{' '}
-                  and{' '}
-                  <Link to="/privacy" className="terms-link">
-                    Privacy Policy
-                  </Link>
-                </label>
-              </div>
-
-              {!agreeTerms && (
-                <p className="error-msg">
-                  Please agree to the Terms of Service and Privacy Policy.
-                </p>
-              )}
-
               {error && <p className="error-msg">{error}</p>}
 
               <button
                 type="submit"
                 className="submit-btn"
-                disabled={loading || !agreeTerms}
+                disabled={loading}
               >
                 {loading ? '...' : 'Create account'}
               </button>

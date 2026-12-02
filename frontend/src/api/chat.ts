@@ -1,6 +1,5 @@
 import api from './api';
 import type {
-  AddMembersRequest,
   NotificationDto,
   RoomDetailDto,
   RoomDto,
@@ -14,7 +13,7 @@ export const createRoom = (name: string, type?: string | null, members?: string[
 };
 
 export const addMembers = (slug: string, members: string[] | null) => {
-  return api.post<AddMembersRequest>(`/chat/rooms/${slug}/members/`, { members });
+  return api.post<RoomDto>(`/chat/rooms/${slug}/members/`, { members });
 };
 
 export const searchUsers = (q: string) => {

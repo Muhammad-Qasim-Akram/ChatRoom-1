@@ -14,6 +14,9 @@ interface MessageComposerProps {
   uploads: UploadRow[];
   interruptedUploads: InterruptedUploadSession[];
   pendingAttachments: PendingAttachment[];
+  quality: 'standard' | 'original';
+  onQualityChange: (quality: 'standard' | 'original') => void;
+  error: string;
   onCancelUpload: (key: number) => void;
   onRetryUpload: (key: number) => void;
   onResumeUpload: (session: InterruptedUploadSession, file: File | undefined) => void;
@@ -35,6 +38,9 @@ export function MessageComposer({
   uploads,
   interruptedUploads,
   pendingAttachments,
+  quality,
+  onQualityChange,
+  error,
   onCancelUpload,
   onRetryUpload,
   onResumeUpload,
@@ -45,13 +51,32 @@ export function MessageComposer({
   isDragging,
 }: MessageComposerProps) {
   const attachInputRef = useRef<HTMLInputElement>(null);
-  const inputRef = useRef<HTMLTextAreaElement>(null);
 
   const canSend = connected && (inputText.trim() || pendingAttachments.length > 0);
 
   return (
     <div className="composer-area">
       <div className="composer-inner" onDrop={onDrop} onDragOver={onDragOver} onDragLeave={onDragLeave}>
+        <div className="upload-quality">
+          <span>Image quality:</span>
+          <button
+            type="button"
+            className={quality === 'standard' ? 'quality-option active' : 'quality-option'}
+            onClick={() => onQualityChange('standard')}
+          >
+            Standard
+          </button>
+          <button
+            type="button"
+            className={quality === 'original' ? 'quality-option active' : 'quality-option'}
+            onClick={() => onQualityChange('original')}
+          >
+            Original
+          </button>
+        </div>
+
+        {error && <p className="composer-error" role="alert">{error}</p>}
+
         {isDragging && (
           <div className="drop-overlay">
             Drop files to attach
@@ -89,11 +114,11 @@ export function MessageComposer({
                 )}
                 {u.status === 'done' && (
                   <span className="upload-status done">
-                    {u.dedup ? 'Already on server, sent instantly' : u.skippedParts ?? 0 > 0
+                    {u.dedup ? 'Already on server, sent instantly' : (u.skippedParts ?? 0) > 0
                       ? `Resumed · skipped ${u.skippedParts ?? 0} part(s)`
-                      : u.compressed
-                        ? `Compressed ${u.compressed}`
-                      : 'ready'}
+                      : u.compressed && u.origSize !== undefined && u.finalSize !== undefined
+                        ? `${formatSize(u.origSize)} → ${formatSize(u.finalSize)} · ready`
+                        : 'ready'}
                   </span>
                 )}
                 {u.status === 'error' && (
@@ -159,7 +184,6 @@ export function MessageComposer({
             }}
           />
           <textarea
-            ref={inputRef}
             value={inputText}
             onChange={(e) => onInputChange(e.target.value)}
             onKeyDown={onKeyDown}
@@ -176,4 +200,11 @@ export function MessageComposer({
       </div>
     </div>
   );
+}
+
+function formatSize(bytes: number) {
+  if (!bytes) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  const index = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
+  return `${(bytes / Math.pow(1024, index)).toFixed(index === 0 ? 0 : 1)} ${units[index]}`;
 }

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Phone, Video, Search, MoreVertical, ArrowLeft, Users, MessageSquare } from 'lucide-react';
+import { ArrowLeft, Users, MessageSquare } from 'lucide-react';
 import type { RoomDetailDto } from '../../types';
 import './ConversationHeader.css';
 
@@ -15,7 +15,7 @@ export function ConversationHeader({ room, connected, statusText, onBack }: Conv
   const AvatarIcon = isDirect ? Users : MessageSquare;
 
   return (
-    <header className="conversation-header">
+    <header className="room-header">
       <div className="header-left">
         <button className="back-btn" onClick={onBack}>
           <ArrowLeft size={18} />
@@ -34,21 +34,6 @@ export function ConversationHeader({ room, connected, statusText, onBack }: Conv
       <div className="header-status">
         <span className={`status-dot ${connected ? 'online' : 'offline'}`}></span>
         <span className="status-text">{statusText}</span>
-      </div>
-
-      <div className="header-actions">
-        <button className="icon-btn" title="Search conversation">
-          <Search size={18} />
-        </button>
-        <button className="icon-btn call-btn voice" title="Voice call">
-          <Phone size={18} />
-        </button>
-        <button className="icon-btn call-btn video" title="Video call">
-          <Video size={18} />
-        </button>
-        <button className="icon-btn" title="More options">
-          <MoreVertical size={18} />
-        </button>
       </div>
     </header>
   );

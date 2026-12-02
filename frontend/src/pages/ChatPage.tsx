@@ -24,10 +24,13 @@ export default function ChatPage() {
   };
 
   return (
-    <div className="chat-layout">
+    <div className={`chat-layout${activeSlug ? ' chat-layout-open' : ''}`}>
       <ConversationSidebar activeSlug={activeSlug} onSelect={handleSelect} />
       {activeSlug && activeSlug !== '/' && (
-        <ConversationView slug={activeSlug.replace(/^\/rooms\//, '')} />
+        <ConversationView
+          key={activeSlug}
+          slug={activeSlug.replace(/^\/rooms\//, '')}
+        />
       )}
     </div>
   );

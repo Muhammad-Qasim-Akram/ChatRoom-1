@@ -58,8 +58,8 @@ export function ConversationView({ slug }: ConversationViewProps) {
   const [interruptedUploads, setInterruptedUploads] = useState<InterruptedUploadSession[]>([]);
   const [pendingAttachments, setPendingAttachments] = useState<PendingAttachment[]>([]);
   const [dragging, setDragging] = useState<boolean>(false);
-  const [quality] = useState<'standard' | 'original'>('standard');
-  const [, setSendError] = useState<string>('');
+  const [quality, setQuality] = useState<'standard' | 'original'>('standard');
+  const [sendError, setSendError] = useState<string>('');
 
   const wsRef = useRef<WebSocket | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -451,7 +451,6 @@ export function ConversationView({ slug }: ConversationViewProps) {
             <p>Say something.</p>
           </div>
         )}
-        <div ref={bottomRef} />
         <MessageList
           messages={messages}
           currentUsername={currentUsername ?? null}
@@ -459,6 +458,7 @@ export function ConversationView({ slug }: ConversationViewProps) {
           onToggleReactionMenu={(id) => setActiveReactionMenu(activeReactionMenu === id ? null : id)}
           activeReactionMenu={activeReactionMenu}
         />
+        <div ref={bottomRef} />
       </div>
 
       <MessageComposer
@@ -472,6 +472,9 @@ export function ConversationView({ slug }: ConversationViewProps) {
         uploads={uploads}
         interruptedUploads={interruptedUploads}
         pendingAttachments={pendingAttachments}
+        quality={quality}
+        onQualityChange={setQuality}
+        error={sendError}
         onCancelUpload={cancelUpload}
         onRetryUpload={retryUpload}
         onResumeUpload={resumeInterruptedUpload}

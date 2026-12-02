@@ -3,19 +3,11 @@ import { NavLink } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import {
   MessageSquare,
-  Phone,
-  User,
-  Image,
-  Settings,
   LogOut,
 } from 'lucide-react';
 
 const NAV_ITEMS = [
   { path: '/rooms', label: 'Chats', icon: MessageSquare },
-  { path: '/calls', label: 'Calls', icon: Phone },
-  { path: '/people', label: 'People', icon: User },
-  { path: '/media', label: 'Media', icon: Image },
-  { path: '/settings', label: 'Settings', icon: Settings },
 ];
 
 export function NavigationSidebar() {
@@ -53,7 +45,7 @@ export function NavigationSidebar() {
             <div className="nav-user-status">online</div>
           </div>
         </div>
-        <button className="nav-logout" onClick={logout}>
+        <button className="nav-logout" onClick={() => { void logout(); }}>
           <LogOut size={16} />
           <span>Sign out</span>
         </button>
@@ -62,15 +54,11 @@ export function NavigationSidebar() {
   );
 }
 
-export function MainContent({ children }: { children: React.ReactNode }) {
-  return <main className="main-content">{children}</main>;
-}
-
 export function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <div className="app-shell">
       <NavigationSidebar />
-      {children}
+      <main className="main-content">{children}</main>
     </div>
   );
 }

@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import type { AttachmentDto } from '../../types';
+import { getDownloadUrl, getThumbnailUrl } from '../../api/files';
 import './MessageBubble.css';
 
 interface MessageBubbleProps {
@@ -37,9 +38,7 @@ export function MessageBubble({
           {(message.attachments || []).length > 0 && (
             <div className="message-attachments">
               {message.attachments.map((a) => (
-                <div key={a.id} className="message-attachment">
-                  <span>📎 {a.name}</span>
-                </div>
+                <AttachmentView key={a.id} attachment={a} />
               ))}
             </div>
           )}
@@ -97,4 +96,67 @@ export function MessageBubble({
       </div>
     </div>
   );
+}
+
+function AttachmentView({ attachment }: { attachment: AttachmentDto }) {
+  const [thumbnailUrl, setThumbnailUrl] = useState<string | null>(null);
+  const [previewUnavailable, setPreviewUnavailable] = useState(false);
+  const [downloadError, setDownloadError] = useState('');
+  const [downloading, setDownloading] = useState(false);
+
+  useEffect(() => {
+    if (attachment.kind !== 'image') return undefined;
+    let active = true;
+    getThumbnailUrl(attachment.id)
+      .then((response) => {
+        if (active) setThumbnailUrl(response.url);
+      })
+      .catch(() => {
+        if (active) setPreviewUnavailable(true);
+      });
+    return () => { active = false; };
+  }, [attachment.id, attachment.kind]);
+
+  const handleDownload = async () => {
+    setDownloading(true);
+    setDownloadError('');
+    try {
+      const response = await getDownloadUrl(attachment.id);
+      window.location.assign(response.url);
+    } catch (error) {
+      const data = (error as { response?: { data?: { error?: string; detail?: string } } }).response?.data;
+      setDownloadError(data?.error || data?.detail || 'Could not download this attachment.');
+    } finally {
+      setDownloading(false);
+    }
+  };
+
+  return (
+    <div className="message-attachment">
+      <button
+        type="button"
+        className="message-attachment-button"
+        onClick={handleDownload}
+        disabled={downloading}
+        title={`Download ${attachment.name}`}
+      >
+        {attachment.kind === 'image' && thumbnailUrl
+          ? <img className="message-attachment-preview" src={thumbnailUrl} alt={attachment.name} />
+          : <span aria-hidden="true">📎</span>}
+        <span>
+          {downloading ? 'Preparing download…' : attachment.name}
+          {attachment.kind !== 'image' && ` · ${formatSize(attachment.size)}`}
+          {attachment.kind === 'image' && previewUnavailable && ' · preview unavailable'}
+        </span>
+      </button>
+      {downloadError && <span className="attachment-error" role="alert">{downloadError}</span>}
+    </div>
+  );
+}
+
+function formatSize(bytes: number) {
+  if (!bytes) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  const index = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
+  return `${(bytes / Math.pow(1024, index)).toFixed(index === 0 ? 0 : 1)} ${units[index]}`;
 }
