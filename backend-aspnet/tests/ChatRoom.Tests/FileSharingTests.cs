@@ -96,6 +96,92 @@ public class FileSharingTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Resume_ReturnsUploadedParts_AndPresignsOnlyMissingParts()
+    {
+        var (token, _, _) = await RegAsync("alice");
+        var client = await AuthedAsync(token);
+        var roomId = await CreateRoomAsync(client, "G");
+        var fileSize = 9L * 1024 * 1024;
+        var init = await (await client.PostAsJsonAsync("/api/files/init",
+            new { name = "resume.bin", size = fileSize, mime = "application/octet-stream", room_id = roomId }))
+            .Content.ReadFromJsonAsync<JsonElement>();
+        var uploadId = init.GetProperty("upload_id").GetInt64();
+        var partSize = init.GetProperty("part_size").GetInt32();
+        var storageKey = _factory.Storage.LastKey!;
+        _factory.Storage.PutPart(storageKey, 1, new byte[] { 1, 2, 3 });
+
+        var response = await (await client.PostAsJsonAsync($"/api/files/{uploadId}/resume", new { }))
+            .Content.ReadFromJsonAsync<JsonElement>();
+
+        Assert.Equal("resume.bin", response.GetProperty("file_name").GetString());
+        Assert.Equal(fileSize, response.GetProperty("size").GetInt64());
+        Assert.Equal(partSize, response.GetProperty("part_size").GetInt32());
+        var uploaded = response.GetProperty("uploaded_parts").EnumerateArray().ToArray();
+        Assert.Single(uploaded);
+        Assert.Equal(1, uploaded[0].GetProperty("part_number").GetInt32());
+        Assert.Equal("etag1", uploaded[0].GetProperty("etag").GetString());
+        var missing = response.GetProperty("missing_parts").EnumerateArray().ToArray();
+        Assert.Single(missing);
+        Assert.Equal(2, missing[0].GetProperty("part_number").GetInt32());
+        Assert.Equal($"fake://{storageKey}/2", missing[0].GetProperty("url").GetString());
+        Assert.Equal(new[] { 2 }, _factory.Storage.LastPresignedPartNumbers);
+    }
+
+    [Fact]
+    public async Task Resume_RequiresUploadOwnerAndRoomAccess()
+    {
+        var (aliceToken, aliceId, _) = await RegAsync("alice");
+        var (bobToken, _, _) = await RegAsync("bob");
+        var alice = await AuthedAsync(aliceToken);
+        var bob = await AuthedAsync(bobToken);
+        var roomId = await CreateRoomAsync(alice, "Secret", "private");
+        var init = await (await alice.PostAsJsonAsync("/api/files/init",
+            new { name = "resume.bin", size = 10, mime = "application/octet-stream", room_id = roomId }))
+            .Content.ReadFromJsonAsync<JsonElement>();
+        var uploadId = init.GetProperty("upload_id").GetInt64();
+
+        var otherUserResponse = await bob.PostAsJsonAsync($"/api/files/{uploadId}/resume", new { });
+        Assert.Equal(HttpStatusCode.NotFound, otherUserResponse.StatusCode);
+
+        using (var db = _factory.CreateContext())
+        {
+            var room = await db.Rooms.Include(item => item.Members).FirstAsync(item => item.Id == roomId);
+            room.Members.Remove(await db.Users.FindAsync(aliceId) ?? throw new InvalidOperationException());
+            await db.SaveChangesAsync();
+        }
+
+        var removedMemberResponse = await alice.PostAsJsonAsync($"/api/files/{uploadId}/resume", new { });
+        Assert.Equal(HttpStatusCode.NotFound, removedMemberResponse.StatusCode);
+    }
+
+    [Fact]
+    public async Task Resume_ExpiresAndAbortsSessionsOlderThan24Hours()
+    {
+        var (token, _, _) = await RegAsync("alice");
+        var client = await AuthedAsync(token);
+        var roomId = await CreateRoomAsync(client, "G");
+        var init = await (await client.PostAsJsonAsync("/api/files/init",
+            new { name = "old.bin", size = 10, mime = "application/octet-stream", room_id = roomId }))
+            .Content.ReadFromJsonAsync<JsonElement>();
+        var uploadId = init.GetProperty("upload_id").GetInt64();
+        var storageKey = _factory.Storage.LastKey!;
+        Assert.True(_factory.Storage.HasUpload(storageKey));
+        using (var db = _factory.CreateContext())
+        {
+            var upload = await db.FileUploads.FindAsync(uploadId);
+            upload!.CreatedAt = DateTime.UtcNow.AddHours(-25);
+            await db.SaveChangesAsync();
+        }
+
+        var response = await client.PostAsJsonAsync($"/api/files/{uploadId}/resume", new { });
+
+        Assert.Equal(HttpStatusCode.Gone, response.StatusCode);
+        Assert.False(_factory.Storage.HasUpload(storageKey));
+        using var check = _factory.CreateContext();
+        Assert.Equal(FileUploadStatus.Aborted, (await check.FileUploads.FindAsync(uploadId))!.Status);
+    }
+
+    [Fact]
     public async Task Init_SizeLimit_Exceeded_400()
     {
         Environment.SetEnvironmentVariable("Storage__Limits__MaxFileSize", "10");

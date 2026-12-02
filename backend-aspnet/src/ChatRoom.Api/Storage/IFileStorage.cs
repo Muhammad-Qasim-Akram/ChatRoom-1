@@ -10,6 +10,10 @@ public interface IFileStorage
     // Which parts already arrived (used to resume after a refresh).
     Task<IReadOnlyList<CompletedPart>> ListPartsAsync(string key, string uploadId, CancellationToken ct);
 
+    // Mint fresh PUT urls for only the parts that have not arrived yet.
+    Task<IReadOnlyList<PresignedPartUrl>> PresignPartsAsync(
+        string key, string uploadId, IReadOnlyList<int> partNumbers, CancellationToken ct);
+
     // Finish the multipart upload from the client-provided part list.
     Task CompleteAsync(string key, string uploadId, IReadOnlyList<CompletedPart> parts, CancellationToken ct);
 

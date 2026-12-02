@@ -26,6 +26,10 @@ public class FilesController : ControllerBase
     public async Task<ActionResult<PartsResponse>> Parts(long id, CancellationToken ct)
         => Ok(await _files.GetPartsAsync(UserId(User), id, ct));
 
+    [HttpPost("{id:long}/resume")]
+    public async Task<ActionResult<ResumeFileResponse>> Resume(long id, CancellationToken ct)
+        => Ok(await _files.ResumeAsync(UserId(User), id, ct));
+
     [HttpPost("{id:long}/complete")]
     public async Task<ActionResult<CompleteFileResponse>> Complete(long id, [FromBody] CompleteFileRequest req, CancellationToken ct)
         => Ok(await _files.CompleteAsync(UserId(User), id, req, ct));

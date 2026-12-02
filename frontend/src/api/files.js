@@ -7,6 +7,7 @@ import { createSHA256 } from 'hash-wasm';
 
 export const initFile = (data) => api.post('/files/init', data).then(r => r.data);
 export const getFileParts = (id) => api.get(`/files/${id}/parts`).then(r => r.data);
+export const resumeFile = (id) => api.post(`/files/${id}/resume`, {}).then(r => r.data);
 export const completeFile = (id, parts) => api.post(`/files/${id}/complete`, { parts }).then(r => r.data);
 export const abortFile = (id) => api.post(`/files/${id}/abort`, {}).then(r => r.data);
 export const getDownloadUrl = (id) => api.get(`/files/${id}/download`).then(r => r.data);
@@ -149,42 +150,71 @@ async function runPool(items, worker, concurrency = 3) {
 }
 
 // Upload a file in 8MB parts, with 3 parallel requests and 3 retries per part.
-// onProgress(fraction 0..1), onChecking(fraction 0..1) for the hash step.
-// Returns { uploadId, fileId, dedup }. Throws if aborted or on failure.
-export async function uploadFile(file, roomId, onProgress, signal, onChecking, onUploadId) {
-  // Phase 2: hash large files so the server can dedup.
-  let sha;
-  if (file.size >= MIN_HASH) {
-    sha = await hashFile(file, onChecking);
-    if (signal && signal.aborted) throw new Error('aborted');
-  }
-
-  const init = await initFile({ name: file.name, size: file.size, mime: file.type, room_id: roomId, sha256: sha });
-  if (onUploadId) onUploadId(init.upload_id);
-  if (signal && signal.aborted) throw new Error('aborted');
-
-  // Dedup hit: prove possession of the challenged ranges, then it's ready to send.
-  if (init.dedup) {
-    const proofs = [];
-    for (const r of init.ranges) {
-      if (signal && signal.aborted) throw new Error('aborted');
-      const hex = await sha256Hex(file.slice(r.offset, r.offset + r.length));
-      proofs.push({ offset: r.offset, length: r.length, sha256: hex });
-    }
-    if (signal && signal.aborted) throw new Error('aborted');
-    await api.post(`/files/${init.upload_id}/possession`, { proofs });
-    return { uploadId: init.upload_id, fileId: init.file_id, dedup: true };
-  }
-
-  const partSize = init.part_size;
-  const partCount = Math.max(1, Math.ceil(file.size / partSize));
-  const urlByPart = {};
-  init.parts.forEach(p => { urlByPart[p.part_number] = p.url; });
-
-  const missing = Array.from({ length: partCount }, (_, i) => i + 1);
+// callbacks.resumeSession supplies persisted metadata to continue an existing upload.
+// Returns { uploadId, fileId, dedup, skippedParts }. Throws if aborted or on failure.
+export async function uploadFile(file, roomId, callbacks = {}) {
+  const { onProgress, signal, onChecking, onUploadId, onUploadSession, resumeSession } = callbacks;
+  let uploadId;
+  let partSize;
+  let urlByPart = {};
   const etags = {};
   let loaded = 0;
+  let skippedParts = 0;
+
+  if (resumeSession) {
+    uploadId = resumeSession.uploadId;
+    if (onUploadId) onUploadId(uploadId);
+    const resumed = await resumeFile(uploadId);
+    if (resumed.file_name !== file.name || resumed.size !== file.size || resumed.part_size !== resumeSession.partSize) {
+      const error = new Error('Selected file does not match the saved upload.');
+      error.code = 'resume-mismatch';
+      throw error;
+    }
+
+    partSize = resumed.part_size;
+    resumed.uploaded_parts.forEach(part => { etags[part.part_number] = part.etag; });
+    resumed.missing_parts.forEach(part => { urlByPart[part.part_number] = part.url; });
+    skippedParts = resumed.uploaded_parts.length;
+    loaded = resumed.uploaded_parts.reduce((total, part) => {
+      const start = (part.part_number - 1) * partSize;
+      return total + Math.max(0, Math.min(partSize, file.size - start));
+    }, 0);
+  } else {
+    // Phase 2: hash large files so the server can dedup.
+    let sha;
+    if (file.size >= MIN_HASH) {
+      sha = await hashFile(file, onChecking);
+      if (signal && signal.aborted) throw new Error('aborted');
+    }
+
+    const init = await initFile({ name: file.name, size: file.size, mime: file.type, room_id: roomId, sha256: sha });
+    uploadId = init.upload_id;
+    if (onUploadId) onUploadId(uploadId);
+    if (signal && signal.aborted) throw new Error('aborted');
+
+    // Dedup hit: prove possession of the challenged ranges, then it's ready to send.
+    if (init.dedup) {
+      const proofs = [];
+      for (const r of init.ranges) {
+        if (signal && signal.aborted) throw new Error('aborted');
+        const hex = await sha256Hex(file.slice(r.offset, r.offset + r.length));
+        proofs.push({ offset: r.offset, length: r.length, sha256: hex });
+      }
+      if (signal && signal.aborted) throw new Error('aborted');
+      await api.post(`/files/${uploadId}/possession`, { proofs });
+      return { uploadId, fileId: init.file_id, dedup: true, skippedParts: 0 };
+    }
+
+    partSize = init.part_size;
+    init.parts.forEach(part => { urlByPart[part.part_number] = part.url; });
+    if (onUploadSession) onUploadSession({ uploadId, partSize });
+  }
+
+  if (signal && signal.aborted) throw new Error('aborted');
+  const partCount = Math.max(1, Math.ceil(file.size / partSize));
+  const missing = Object.keys(urlByPart).map(Number).sort((a, b) => a - b);
   const report = () => onProgress && onProgress(Math.min(1, loaded / file.size));
+  report();
 
   await runPool(missing, async (partNumber) => {
     if (signal && signal.aborted) throw new Error('aborted');
@@ -201,7 +231,8 @@ export async function uploadFile(file, roomId, onProgress, signal, onChecking, o
   const parts = Object.keys(etags)
     .map(n => ({ part_number: Number(n), etag: etags[n] }))
     .sort((a, b) => a.part_number - b.part_number);
+  if (parts.length !== partCount) throw new Error('multipart session is missing parts');
 
-  const doneResp = await completeFile(init.upload_id, parts);
-  return { uploadId: init.upload_id, fileId: doneResp.file_id, status: doneResp.status, dedup: false };
+  const doneResp = await completeFile(uploadId, parts);
+  return { uploadId, fileId: doneResp.file_id, status: doneResp.status, dedup: false, skippedParts };
 }

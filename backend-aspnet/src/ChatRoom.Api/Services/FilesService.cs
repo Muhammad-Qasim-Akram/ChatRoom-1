@@ -15,6 +15,7 @@ public interface IFileService
 {
     Task<InitFileResponse> InitAsync(long userId, InitFileRequest req, CancellationToken ct);
     Task<PartsResponse> GetPartsAsync(long userId, long uploadId, CancellationToken ct);
+    Task<ResumeFileResponse> ResumeAsync(long userId, long uploadId, CancellationToken ct);
     Task<CompleteFileResponse> CompleteAsync(long userId, long uploadId, CompleteFileRequest req, CancellationToken ct);
     Task AbortAsync(long userId, long uploadId, CancellationToken ct);
     Task<DownloadResponse> DownloadAsync(long userId, long attachmentId, CancellationToken ct);
@@ -25,6 +26,8 @@ public interface IFileService
 // All membership checks go through IRoomAccessService (condition 5) — never re-implemented here.
 public class FilesService : IFileService
 {
+    private static readonly TimeSpan UploadLifetime = TimeSpan.FromHours(24);
+
     private readonly AppDbContext _db;
     private readonly IRoomAccessService _access;
     private readonly IFileStorage _storage;
@@ -172,6 +175,58 @@ public class FilesService : IFileService
         return new PartsResponse
         {
             Parts = parts.Select(p => new PartDto { PartNumber = p.PartNumber, ETag = p.ETag }).ToList(),
+        };
+    }
+
+    public async Task<ResumeFileResponse> ResumeAsync(long userId, long uploadId, CancellationToken ct)
+    {
+        var upload = await _db.FileUploads.FirstOrDefaultAsync(u => u.Id == uploadId && u.UserId == userId, ct)
+            ?? throw new ApiErrorException(StatusCodes.Status404NotFound, "upload not found");
+        if (!await _access.CanAccessAsync(userId, upload.RoomId, ct))
+            throw new ApiErrorException(StatusCodes.Status404NotFound, "upload not found");
+
+        if (upload.Status != FileUploadStatus.Pending)
+            throw new ApiErrorException(StatusCodes.Status400BadRequest, "upload is not pending");
+
+        if (upload.CreatedAt <= DateTime.UtcNow - UploadLifetime)
+        {
+            if (!string.IsNullOrEmpty(upload.StorageUploadId))
+                await _storage.AbortAsync(upload.StorageKey, upload.StorageUploadId, ct);
+            upload.Status = FileUploadStatus.Aborted;
+            await _db.SaveChangesAsync(ct);
+            throw new ApiErrorException(StatusCodes.Status410Gone, "upload session expired");
+        }
+
+        if (string.IsNullOrEmpty(upload.StorageUploadId) || upload.FileId is not null)
+            throw new ApiErrorException(StatusCodes.Status400BadRequest, "upload has no active multipart session");
+
+        var partSize = _opt.PartSizeBytes;
+        var partCount = (int)Math.Max(1, (upload.Size + partSize - 1) / partSize);
+        var uploaded = await _storage.ListPartsAsync(upload.StorageKey, upload.StorageUploadId, ct);
+        if (uploaded.Any(p => p.PartNumber < 1 || p.PartNumber > partCount || string.IsNullOrWhiteSpace(p.ETag)) ||
+            uploaded.Select(p => p.PartNumber).Distinct().Count() != uploaded.Count)
+            throw new ApiErrorException(StatusCodes.Status500InternalServerError, "invalid multipart upload state");
+
+        var uploadedNumbers = uploaded.Select(p => p.PartNumber).ToHashSet();
+        var missingNumbers = Enumerable.Range(1, partCount).Where(n => !uploadedNumbers.Contains(n)).ToArray();
+        var urls = await _storage.PresignPartsAsync(upload.StorageKey, upload.StorageUploadId, missingNumbers, ct);
+        if (urls.Count != missingNumbers.Length ||
+            urls.Select(p => p.PartNumber).OrderBy(n => n).SequenceEqual(missingNumbers) is false)
+            throw new ApiErrorException(StatusCodes.Status500InternalServerError, "could not prepare missing upload parts");
+
+        return new ResumeFileResponse
+        {
+            FileName = upload.OriginalName,
+            Size = upload.Size,
+            PartSize = partSize,
+            UploadedParts = uploaded
+                .OrderBy(p => p.PartNumber)
+                .Select(p => new PartDto { PartNumber = p.PartNumber, ETag = p.ETag })
+                .ToList(),
+            MissingParts = urls
+                .OrderBy(p => p.PartNumber)
+                .Select(p => new PresignedPartDto { PartNumber = p.PartNumber, Url = p.Url })
+                .ToList(),
         };
     }
 

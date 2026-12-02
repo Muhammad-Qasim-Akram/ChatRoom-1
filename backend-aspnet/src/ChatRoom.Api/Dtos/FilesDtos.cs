@@ -70,6 +70,15 @@ public class PartsResponse
     public List<PartDto> Parts { get; set; } = new();
 }
 
+public class ResumeFileResponse
+{
+    public string FileName { get; set; } = "";
+    public long Size { get; set; }
+    public int PartSize { get; set; }
+    public List<PartDto> UploadedParts { get; set; } = new();
+    public List<PresignedPartDto> MissingParts { get; set; } = new();
+}
+
 public class CompleteFileResponse
 {
     public long FileId { get; set; }

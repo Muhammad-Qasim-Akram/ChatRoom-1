@@ -77,23 +77,8 @@ public class S3FileStorage : IFileStorage
             ContentType = contentType,
         }, ct);
 
-        var urls = new List<PresignedPartUrl>(partCount);
-        for (var i = 1; i <= partCount; i++)
-        {
-            // Presign an UploadPart: the reduced SDK takes PartNumber + UploadId directly.
-            var req = new GetPreSignedUrlRequest
-            {
-                BucketName = _opt.Bucket,
-                Key = K(key),
-                Verb = HttpVerb.PUT,
-                Expires = DateTime.UtcNow.AddHours(24),
-                PartNumber = i,
-                UploadId = create.UploadId,
-            };
-            urls.Add(new PresignedPartUrl(i, _s3.GetPreSignedURL(req)));
-        }
-
-        return new InitiatedUpload(create.UploadId, urls);
+        var partNumbers = Enumerable.Range(1, partCount).ToArray();
+        return new InitiatedUpload(create.UploadId, CreatePartUrls(key, create.UploadId, partNumbers));
     }
 
     public async Task<IReadOnlyList<CompletedPart>> ListPartsAsync(string key, string uploadId, CancellationToken ct)
@@ -110,6 +95,31 @@ public class S3FileStorage : IFileStorage
             .OrderBy(p => p.PartNumber)
             .Select(p => new CompletedPart(p.PartNumber, p.ETag))
             .ToList();
+    }
+
+    public async Task<IReadOnlyList<PresignedPartUrl>> PresignPartsAsync(
+        string key, string uploadId, IReadOnlyList<int> partNumbers, CancellationToken ct)
+    {
+        await EnsureBucketAsync(ct);
+        return CreatePartUrls(key, uploadId, partNumbers);
+    }
+
+    private IReadOnlyList<PresignedPartUrl> CreatePartUrls(
+        string key, string uploadId, IReadOnlyList<int> partNumbers)
+    {
+        return partNumbers.Select(partNumber =>
+        {
+            var req = new GetPreSignedUrlRequest
+            {
+                BucketName = _opt.Bucket,
+                Key = K(key),
+                Verb = HttpVerb.PUT,
+                Expires = DateTime.UtcNow.AddHours(24),
+                PartNumber = partNumber,
+                UploadId = uploadId,
+            };
+            return new PresignedPartUrl(partNumber, _s3.GetPreSignedURL(req));
+        }).ToList();
     }
 
     public async Task CompleteAsync(string key, string uploadId, IReadOnlyList<CompletedPart> parts, CancellationToken ct)

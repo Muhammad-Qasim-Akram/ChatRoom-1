@@ -22,6 +22,7 @@ export default function ChatPage() {
 
   // file sharing state
   const [uploads, setUploads] = useState([]); // {key,name,progress,status,error,uploadId}
+  const [interruptedUploads, setInterruptedUploads] = useState([]);
   const [pendingAttachments, setPendingAttachments] = useState([]); // {upload_id,name}
   const [dragging, setDragging] = useState(false);
   const [quality, setQuality] = useState('standard'); // 'standard' | 'original'
@@ -35,6 +36,9 @@ export default function ChatPage() {
   const filesRef = useRef({}); // key -> File (for retry)
   const controllersRef = useRef({}); // key -> AbortController
   const uploadIdsRef = useRef({});
+  const uploadSessionsRef = useRef({});
+  const interruptedUploadsRef = useRef([]);
+  const uploadStorageKeyRef = useRef(null);
   const sentAttachmentsRef = useRef({});
 
   useEffect(() => {
@@ -49,6 +53,34 @@ export default function ChatPage() {
     };
     loadRoom();
   }, [slug, navigate]);
+
+  useEffect(() => {
+    if (!room?.id || !user?.id) return;
+    const storageKey = `chatroom:uploads:${user.id}:${room.id}`;
+    uploadStorageKeyRef.current = storageKey;
+    try {
+      const saved = localStorage.getItem(storageKey);
+      const sessions = saved ? JSON.parse(saved) : [];
+      if (!Array.isArray(sessions) || sessions.some(session =>
+        !session ||
+        !Number.isSafeInteger(session.uploadId) ||
+        typeof session.fileName !== 'string' ||
+        !Number.isFinite(session.size) ||
+        !Number.isFinite(session.lastModified) ||
+        !Number.isFinite(session.partSize) ||
+        session.roomId !== room.id ||
+        typeof session.uploadName !== 'string' ||
+        !Number.isFinite(session.uploadSize) ||
+        typeof session.compressed !== 'boolean'
+      )) {
+        throw new Error('Saved upload information is invalid.');
+      }
+      interruptedUploadsRef.current = sessions;
+      setInterruptedUploads(sessions);
+    } catch (error) {
+      setSendError(`Could not restore interrupted uploads: ${error.message}`);
+    }
+  }, [room?.id, user?.id]);
 
   useEffect(() => {
     if (!accessToken) return;
@@ -125,7 +157,37 @@ export default function ChatPage() {
     return () => document.removeEventListener('click', handler);
   }, []);
 
-  const startUpload = async (file) => {
+  const persistInterruptedUploads = (sessions) => {
+    const storageKey = uploadStorageKeyRef.current;
+    if (!storageKey) throw new Error('Upload storage is not ready.');
+    localStorage.setItem(storageKey, JSON.stringify(sessions));
+    interruptedUploadsRef.current = sessions;
+    setInterruptedUploads(sessions);
+  };
+
+  const saveUploadSession = (session) => {
+    const sessions = interruptedUploadsRef.current.filter(item => item.uploadId !== session.uploadId);
+    persistInterruptedUploads([...sessions, session]);
+  };
+
+  const removeUploadSession = (uploadId) => {
+    const sessions = interruptedUploadsRef.current.filter(item => item.uploadId !== uploadId);
+    persistInterruptedUploads(sessions);
+    Object.keys(uploadSessionsRef.current).forEach(key => {
+      if (uploadSessionsRef.current[key]?.uploadId === uploadId) delete uploadSessionsRef.current[key];
+    });
+  };
+
+  const abortSavedSession = async (session) => {
+    try {
+      await abortFile(session.uploadId);
+    } catch (error) {
+      if (error.response?.status !== 404 && error.response?.status !== 410) throw error;
+    }
+    removeUploadSession(session.uploadId);
+  };
+
+  const startUpload = async (file, resumeSession = null) => {
     if (!room) {
       setSendError('Room is still loading. Please try again in a moment.');
       return;
@@ -136,27 +198,39 @@ export default function ChatPage() {
     controllersRef.current[key] = controller;
     setUploads(prev => [...prev, { key, name: file.name, progress: 0, status: 'checking', isImage }]);
     try {
-      // Phase 3: optionally compress images before hashing/uploading.
+      // Re-create the same prepared bytes after reload; the selected source file
+      // remains the identity used to match the saved browser session.
       let toUpload = file;
       let origSize = file.size;
       let finalSize = file.size;
       let compressed = false;
-      if (quality === 'standard') {
+      const shouldCompress = resumeSession ? resumeSession.compressed : quality === 'standard';
+      if (shouldCompress) {
         setUploads(prev => prev.map(u => (u.key === key ? { ...u, status: 'processing' } : u)));
         const r = await compressImage(file);
         toUpload = r.file; compressed = r.changed;
         origSize = r.origSize ?? file.size; finalSize = r.finalSize ?? file.size;
         if (controller.signal.aborted) throw new Error('aborted');
       }
-      filesRef.current[key] = toUpload;
+      if (resumeSession &&
+          (toUpload.name !== resumeSession.uploadName || toUpload.size !== resumeSession.uploadSize)) {
+        await abortSavedSession(resumeSession);
+        setUploads(prev => prev.filter(u => u.key !== key));
+        void startUpload(file);
+        return;
+      }
+      filesRef.current[key] = file;
+      if (resumeSession) uploadSessionsRef.current[key] = resumeSession;
 
       const res = await uploadFile(
         toUpload,
         room.id,
-        (f) => setUploads(prev => prev.map(u => (u.key === key ? { ...u, progress: f, status: 'uploading' } : u))),
-        controller.signal,
-        (f) => setUploads(prev => prev.map(u => (u.key === key ? { ...u, progress: f, status: 'checking' } : u))),
-        (uploadId) => {
+        {
+          onProgress: (f) => setUploads(prev => prev.map(u => (u.key === key ? { ...u, progress: f, status: 'uploading' } : u))),
+          signal: controller.signal,
+          onChecking: (f) => setUploads(prev => prev.map(u => (u.key === key ? { ...u, progress: f, status: 'checking' } : u))),
+          resumeSession,
+          onUploadId: (uploadId) => {
           if (controller.signal.aborted) {
             abortFile(uploadId).catch(error => {
               setSendError(error.response?.data?.error || error.message);
@@ -165,18 +239,47 @@ export default function ChatPage() {
           }
           uploadIdsRef.current[key] = uploadId;
           setUploads(prev => prev.map(u => (u.key === key ? { ...u, uploadId } : u)));
+          },
+          onUploadSession: ({ uploadId, partSize }) => {
+            const session = {
+              uploadId,
+              fileName: file.name,
+              size: file.size,
+              lastModified: file.lastModified,
+              partSize,
+              roomId: room.id,
+              uploadName: toUpload.name,
+              uploadSize: toUpload.size,
+              compressed,
+            };
+            uploadSessionsRef.current[key] = session;
+            saveUploadSession(session);
+          },
         },
       );
       delete filesRef.current[key];
       delete uploadIdsRef.current[key];
+      if (!res.dedup) removeUploadSession(res.uploadId);
       setUploads(prev => prev.map(u => (u.key === key ? {
         ...u, progress: 1, status: 'done', dedup: res.dedup, uploadId: res.uploadId,
-        compressed, origSize, finalSize,
+        compressed, origSize, finalSize, skippedParts: res.skippedParts,
       } : u)));
       setPendingAttachments(prev => [...prev, { upload_id: res.uploadId, name: toUpload.name, isImage }]);
     } catch (e) {
       if (e.message === 'aborted') {
         setUploads(prev => prev.filter(u => u.key !== key));
+      } else if (resumeSession && (e.code === 'resume-mismatch' || e.response?.status === 410)) {
+        try {
+          if (e.code === 'resume-mismatch') await abortSavedSession(resumeSession);
+          else removeUploadSession(resumeSession.uploadId);
+          setUploads(prev => prev.filter(u => u.key !== key));
+          void startUpload(file);
+        } catch (abortError) {
+          setSendError(abortError.response?.data?.error || abortError.message);
+          setUploads(prev => prev.map(u => (u.key === key
+            ? { ...u, status: 'error', error: abortError.response?.data?.error || abortError.message }
+            : u)));
+        }
       } else {
         const detail = e.response?.data?.error || e.response?.data?.detail || e.message;
         setUploads(prev => prev.map(u => (u.key === key ? { ...u, status: 'error', error: detail } : u)));
@@ -187,7 +290,38 @@ export default function ChatPage() {
   };
 
   const handleFilesSelected = (fileList) => {
-    Array.from(fileList || []).forEach(startUpload);
+    Array.from(fileList || []).forEach(file => {
+      const saved = interruptedUploadsRef.current.find(session =>
+        session.fileName === file.name &&
+        session.size === file.size &&
+        session.lastModified === file.lastModified
+      );
+      startUpload(file, saved || null);
+    });
+  };
+
+  const resumeInterruptedUpload = async (session, file) => {
+    if (!file) return;
+    if (session.fileName !== file.name ||
+        session.size !== file.size ||
+        session.lastModified !== file.lastModified) {
+      try {
+        await abortSavedSession(session);
+        startUpload(file);
+      } catch (error) {
+        setSendError(error.response?.data?.error || error.message);
+      }
+      return;
+    }
+    startUpload(file, session);
+  };
+
+  const discardInterruptedUpload = async (session) => {
+    try {
+      await abortSavedSession(session);
+    } catch (error) {
+      setSendError(error.response?.data?.error || error.message);
+    }
   };
 
   const cancelUpload = async (key) => {
@@ -195,8 +329,16 @@ export default function ChatPage() {
     const u = uploads.find(x => x.key === key);
     const uploadId = uploadIdsRef.current[key] || u?.uploadId;
     if (uploadId) {
-      try { await abortFile(uploadId); }
-      catch (e) { setSendError(e.response?.data?.error || e.message); }
+      try {
+        await abortFile(uploadId);
+        removeUploadSession(uploadId);
+      } catch (e) {
+        if (e.response?.status === 404 || e.response?.status === 410) removeUploadSession(uploadId);
+        else {
+          setSendError(e.response?.data?.error || e.message);
+          return;
+        }
+      }
     }
     delete uploadIdsRef.current[key];
     setUploads(prev => prev.filter(x => x.key !== key));
@@ -205,17 +347,10 @@ export default function ChatPage() {
   const retryUpload = async (key) => {
     const file = filesRef.current[key];
     const upload = uploads.find(x => x.key === key);
-    const uploadId = uploadIdsRef.current[key] || upload?.uploadId;
-    if (uploadId) {
-      try { await abortFile(uploadId); }
-      catch (e) {
-        setSendError(e.response?.data?.error || e.message);
-        return;
-      }
-    }
-    delete uploadIdsRef.current[key];
+    const session = uploadSessionsRef.current[key] ||
+      interruptedUploadsRef.current.find(item => item.uploadId === upload?.uploadId);
     setUploads(prev => prev.filter(x => x.key !== key));
-    if (file) startUpload(file);
+    if (file) startUpload(file, session || null);
   };
 
   const sendMessage = () => {
@@ -384,7 +519,11 @@ export default function ChatPage() {
                   <span style={{ color: '#8fd' }}>
                     {u.dedup
                       ? 'Already on server, sent instantly'
-                      : (u.compressed ? `${formatSize(u.origSize)} → ${formatSize(u.finalSize)} · ready` : 'ready')}
+                      : u.skippedParts > 0
+                        ? `Resumed · skipped ${u.skippedParts} part(s) · ready`
+                        : u.compressed
+                          ? `${formatSize(u.origSize)} → ${formatSize(u.finalSize)} · ready`
+                          : 'ready'}
                   </span>
                 )}
                 {u.status === 'error' && (
@@ -393,6 +532,28 @@ export default function ChatPage() {
                     <button onClick={() => retryUpload(u.key)} style={chipBtn}>retry</button>
                   </>
                 )}
+              </div>
+            ))}
+          </div>
+        )}
+
+        {interruptedUploads.length > 0 && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 6 }}>
+            {interruptedUploads.map(session => (
+              <div key={session.uploadId} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
+                <span>Interrupted upload found, select the same file to continue: {session.fileName}</span>
+                <label style={{ ...chipStyle, color: '#ddd', cursor: 'pointer' }}>
+                  select file
+                  <input
+                    type="file"
+                    style={{ display: 'none' }}
+                    onChange={event => {
+                      resumeInterruptedUpload(session, event.target.files?.[0]);
+                      event.target.value = '';
+                    }}
+                  />
+                </label>
+                <button onClick={() => discardInterruptedUpload(session)} style={chipBtn}>cancel</button>
               </div>
             ))}
           </div>

@@ -14,6 +14,7 @@ public class FakeFileStorage : IFileStorage
     public string? LastUploadId { get; private set; }
     public string? LastPresignKey { get; private set; }
     public bool FailDeletes { get; set; }
+    public IReadOnlyList<int> LastPresignedPartNumbers { get; private set; } = Array.Empty<int>();
 
     public bool HasObject(string key) => _objects.ContainsKey(key);
     public bool HasUpload(string key) => _uploads.ContainsKey(key);
@@ -51,6 +52,16 @@ public class FakeFileStorage : IFileStorage
             .Select(p => new CompletedPart(p.Key, "etag" + p.Key))
             .ToList();
         return Task.FromResult(r);
+    }
+
+    public Task<IReadOnlyList<PresignedPartUrl>> PresignPartsAsync(
+        string key, string uploadId, IReadOnlyList<int> partNumbers, CancellationToken ct)
+    {
+        LastPresignedPartNumbers = partNumbers.ToArray();
+        IReadOnlyList<PresignedPartUrl> urls = partNumbers
+            .Select(number => new PresignedPartUrl(number, $"fake://{key}/{number}"))
+            .ToList();
+        return Task.FromResult(urls);
     }
 
     public Task CompleteAsync(string key, string uploadId, IReadOnlyList<CompletedPart> parts, CancellationToken ct)
