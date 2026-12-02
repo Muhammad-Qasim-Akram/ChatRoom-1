@@ -203,7 +203,7 @@ interface UploadCallbacks {
   onChecking?: (progress: number) => void;
   onUploadId?: (uploadId: number) => void;
   onUploadSession?: (session: { uploadId: number; partSize: number }) => void;
-  resumeSession?: InterruptedUploadSession;
+  resumeSession?: InterruptedUploadSession | null;
 }
 
 // Upload a file in 8MB parts, with 3 parallel requests and 3 retries per part.
