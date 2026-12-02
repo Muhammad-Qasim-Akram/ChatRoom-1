@@ -40,7 +40,7 @@ export default function RoomsPage() {
     const q = memberQuery.trim();
     if (q.length < 2) { setMemberResults([]); return; }
     let active = true;
-    searchUsers(q).then((res) => { if (active) setMemberResults(res.data); }).catch(() => { });
+    searchUsers(q).then((res) => { if (active) setMemberResults(res.data); }).catch(() => undefined);
     return () => { active = false; };
   }, [memberQuery]);
 
@@ -124,7 +124,7 @@ export default function RoomsPage() {
   };
 
   const handleJoinRoom = async (slug: string) => {
-    try { await joinRoom(slug); } catch (err) { }
+    try { await joinRoom(slug); } catch (err) { void err; }
     navigate(`/rooms/${slug}`);
   };
 
