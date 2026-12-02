@@ -1,22 +1,31 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { getRooms, createRoom, joinRoom, getUnreadCount, markNotificationsRead, getNotifications, searchUsers } from '../api/chat';
+import {
+  getRooms,
+  createRoom,
+  joinRoom,
+  getUnreadCount,
+  markNotificationsRead,
+  getNotifications,
+  searchUsers,
+} from '../api/chat';
+import type { RoomDto, NotificationDto, UserSearchResultDto } from '../types';
 import './RoomsPage.css';
 
 export default function RoomsPage() {
-  const [rooms, setRooms] = useState([]);
-  const [newRoomName, setNewRoomName] = useState('');
-  const [roomType, setRoomType] = useState('public'); // 'public' | 'private'
-  const [memberQuery, setMemberQuery] = useState('');
-  const [memberResults, setMemberResults] = useState([]);
-  const [selectedMembers, setSelectedMembers] = useState([]); // [{id, username}]
-  const [creating, setCreating] = useState(false);
-  const [showForm, setShowForm] = useState(false);
-  const [error, setError] = useState('');
-  const [unreadCount, setUnreadCount] = useState(0);
-  const [notifications, setNotifications] = useState([]);
-  const [showNotifs, setShowNotifs] = useState(false);
+  const [rooms, setRooms] = useState<RoomDto[]>([]);
+  const [newRoomName, setNewRoomName] = useState<string>('');
+  const [roomType, setRoomType] = useState<'public' | 'private'>('public');
+  const [memberQuery, setMemberQuery] = useState<string>('');
+  const [memberResults, setMemberResults] = useState<UserSearchResultDto[]>([]);
+  const [selectedMembers, setSelectedMembers] = useState<{ id: number; username: string }[]>([]);
+  const [creating, setCreating] = useState<boolean>(false);
+  const [showForm, setShowForm] = useState<boolean>(false);
+  const [error, setError] = useState<string>('');
+  const [unreadCount, setUnreadCount] = useState<number>(0);
+  const [notifications, setNotifications] = useState<NotificationDto[]>([]);
+  const [showNotifs, setShowNotifs] = useState<boolean>(false);
 
   const { user, logout } = useAuth();
   const navigate = useNavigate();
@@ -31,7 +40,7 @@ export default function RoomsPage() {
     const q = memberQuery.trim();
     if (q.length < 2) { setMemberResults([]); return; }
     let active = true;
-    searchUsers(q).then(res => { if (active) setMemberResults(res.data); }).catch(() => { });
+    searchUsers(q).then((res) => { if (active) setMemberResults(res.data); }).catch(() => { });
     return () => { active = false; };
   }, [memberQuery]);
 
@@ -69,14 +78,14 @@ export default function RoomsPage() {
     }
   };
 
-  const addMember = (u) => {
-    setSelectedMembers(prev => (prev.some(m => m.id === u.id) ? prev : [...prev, u]));
+  const addMember = (u: { id: number; username: string }) => {
+    setSelectedMembers((prev) => (prev.some((m) => m.id === u.id) ? prev : [...prev, u]));
     setMemberQuery('');
     setMemberResults([]);
   };
 
-  const removeMember = (id) => {
-    setSelectedMembers(prev => prev.filter(m => m.id !== id));
+  const removeMember = (id: number) => {
+    setSelectedMembers((prev) => prev.filter((m) => m.id !== id));
   };
 
   const resetForm = () => {
@@ -88,11 +97,11 @@ export default function RoomsPage() {
     setShowForm(false);
   };
 
-  const handleCreateRoom = async (e) => {
+  const handleCreateRoom = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
 
-    const members = selectedMembers.map(m => m.username);
+    const members = selectedMembers.map((m) => m.username);
     const isDirect = members.length === 1; // exactly one other user => direct chat
     if (!isDirect && !newRoomName.trim()) {
       setError('room name is required');
@@ -103,18 +112,18 @@ export default function RoomsPage() {
     try {
       // For a direct chat the backend ignores the name and forces a private 2-person room.
       const res = await createRoom(isDirect ? '' : newRoomName.trim(), isDirect ? 'private' : roomType, members);
-      setRooms(prev => [...prev, res.data]);
+      setRooms((prev) => [...prev, res.data]);
       resetForm();
       navigate(`/rooms/${res.data.slug}`);
     } catch (err) {
-      const data = err.response?.data;
+      const data = (err as { response?: { data?: { name?: string[]; error?: string } } }).response?.data;
       setError(data?.name?.[0] || data?.error || 'couldnt create room');
     } finally {
       setCreating(false);
     }
   };
 
-  const handleJoinRoom = async (slug) => {
+  const handleJoinRoom = async (slug: string) => {
     try { await joinRoom(slug); } catch (err) { }
     navigate(`/rooms/${slug}`);
   };
@@ -124,11 +133,11 @@ export default function RoomsPage() {
     navigate('/');
   };
 
-  const directRooms = rooms.filter(r => r.type === 'direct');
-  const normalRooms = rooms.filter(r => r.type !== 'direct');
+  const directRooms = rooms.filter((r) => r.type === 'direct');
+  const normalRooms = rooms.filter((r) => r.type !== 'direct');
   const isDirect = selectedMembers.length === 1;
 
-  const renderRoom = (room) => (
+  const renderRoom = (room: RoomDto) => (
     <div key={room.id} className="room-item" onClick={() => handleJoinRoom(room.slug)}>
       <div className="room-item-left">
         <span className="room-hash">{room.type === 'direct' ? '@' : '#'}</span>
@@ -163,7 +172,7 @@ export default function RoomsPage() {
                 {notifications.length === 0 ? (
                   <p className="notif-empty">no notifications</p>
                 ) : (
-                  notifications.slice(0, 10).map(n => (
+                  notifications.slice(0, 10).map((n) => (
                     <div key={n.id} className="notif-item" onClick={() => { if (n.room_slug === null) return; navigate(`/rooms/${n.room_slug}`); setShowNotifs(false); }}>
                       <p className="notif-preview">{n.preview}</p>
                       <p className="notif-room">#{n.room_slug}</p>
@@ -208,7 +217,7 @@ export default function RoomsPage() {
             )}
 
             {!isDirect && (
-              <select value={roomType} onChange={e => setRoomType(e.target.value)} style={{ padding: '6px' }}>
+              <select value={roomType} onChange={e => setRoomType(e.target.value as 'public' | 'private')} style={{ padding: '6px' }}>
                 <option value="public">public</option>
                 <option value="private">private</option>
               </select>
@@ -224,7 +233,7 @@ export default function RoomsPage() {
               />
               {memberResults.length > 0 && (
                 <div style={{ position: 'absolute', zIndex: 5, background: '#1a1a1a', border: '1px solid #333', borderRadius: 6, marginTop: 2, width: '100%' }}>
-                  {memberResults.map(u => (
+                  {memberResults.map((u) => (
                     <button
                       type="button"
                       key={u.id}
@@ -240,7 +249,7 @@ export default function RoomsPage() {
 
             {selectedMembers.length > 0 && (
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                {selectedMembers.map(m => (
+                {selectedMembers.map((m) => (
                   <span
                     key={m.id}
                     onClick={() => removeMember(m.id)}

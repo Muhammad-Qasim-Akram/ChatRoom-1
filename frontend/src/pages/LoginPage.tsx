@@ -2,31 +2,37 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { loginUser, registerUser, getProfile } from '../api/auth';
+import type { LoginRequest, RegisterRequest, TokenResponse } from '../types';
 import './LoginPage.css';
 
 export default function LoginPage() {
-  const [mode, setMode] = useState('login');
-  const [username, setUsername] = useState('');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [error, setError] = useState('');
-  const [loading, setLoading] = useState(false);
+  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [username, setUsername] = useState<string>('');
+  const [email, setEmail] = useState<string>('');
+  const [password, setPassword] = useState<string>('');
+  const [error, setError] = useState<string>('');
+  const [loading, setLoading] = useState<boolean>(false);
 
   const { login } = useAuth();
   const navigate = useNavigate();
 
-  const handleSubmit = async (e) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     setLoading(true);
 
     try {
-      if (mode === 'register') {
-        await registerUser(username, email, password);
+      const registerData: RegisterRequest | null = mode === 'register'
+        ? { username, email, password, password2: password }
+        : null;
+
+      if (registerData) {
+        await registerUser(registerData);
       }
 
-      const res = await loginUser(username, password);
-      const tokens = res.data;
+      const loginData: LoginRequest = { username, password };
+      const res = await loginUser(loginData);
+      const tokens: TokenResponse = res.data;
 
       localStorage.setItem('access_token', tokens.access);
 
@@ -36,10 +42,10 @@ export default function LoginPage() {
       navigate('/rooms');
 
     } catch (err) {
-      const data = err.response?.data;
+      const data = (err as { response?: { data: Record<string, unknown> } }).response?.data;
       if (data) {
         const firstError = Object.values(data)[0];
-        setError(Array.isArray(firstError) ? firstError[0] : firstError);
+        setError(Array.isArray(firstError) ? String(firstError[0]) : String(firstError));
       } else {
         setError('something went wrong, try again');
       }
