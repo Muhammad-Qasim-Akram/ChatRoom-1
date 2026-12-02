@@ -43,7 +43,7 @@ export default function App() {
             </Routes>
           </MainContent>
         </div>
-      </AuthProvider>
-    );
-  }
+      </BrowserRouter>
+    </AuthProvider>
+  );
 }

@@ -1,5 +1,5 @@
 import React from 'react';
-import { NavLink, useLocation } from 'react-router-dom';
+import { NavLink } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import {
   MessageSquare,
@@ -8,7 +8,6 @@ import {
   Image,
   Settings,
   LogOut,
-  Menu,
 } from 'lucide-react';
 
 const NAV_ITEMS = [
@@ -20,7 +19,6 @@ const NAV_ITEMS = [
 ];
 
 export function NavigationSidebar() {
-  const location = useLocation();
   const { user, logout } = useAuth();
 
   return (
@@ -33,14 +31,12 @@ export function NavigationSidebar() {
       <nav className="nav-list">
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
-          const isActive = location.pathname === item.path;
           return (
             <NavLink
               key={item.label}
               to={item.path}
-              className={({ isActive: active }) =>
-                `nav-item ${active ? 'nav-item-active' : ''}`
-              }
+              className="nav-item"
+              end={item.label === 'Chats'}
             >
               <Icon className="nav-icon" size={18} />
               <span className="nav-label">{item.label}</span>
