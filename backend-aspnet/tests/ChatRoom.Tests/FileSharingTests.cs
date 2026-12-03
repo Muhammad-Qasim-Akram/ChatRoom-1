@@ -128,6 +128,33 @@ public class FileSharingTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Abort_PartiallyUploadedSession_RemovesPartsAndCannotResume()
+    {
+        var (token, _, _) = await RegAsync("alice");
+        var client = await AuthedAsync(token);
+        var roomId = await CreateRoomAsync(client, "G");
+        var init = await (await client.PostAsJsonAsync("/api/files/init",
+            new { name = "cancel.bin", size = 9L * 1024 * 1024, mime = "application/octet-stream", room_id = roomId }))
+            .Content.ReadFromJsonAsync<JsonElement>();
+        var uploadId = init.GetProperty("upload_id").GetInt64();
+        var storageKey = _factory.Storage.LastKey!;
+        _factory.Storage.PutPart(storageKey, 1, new byte[] { 1, 2, 3 });
+
+        var abort = await client.PostAsync($"/api/files/{uploadId}/abort", content: null);
+
+        Assert.Equal(HttpStatusCode.OK, abort.StatusCode);
+        Assert.False(_factory.Storage.HasUpload(storageKey));
+        using (var db = _factory.CreateContext())
+        {
+            Assert.Equal(FileUploadStatus.Aborted, (await db.FileUploads.FindAsync(uploadId))!.Status);
+            Assert.Empty(db.StoredFiles);
+        }
+
+        var resume = await client.PostAsJsonAsync($"/api/files/{uploadId}/resume", new { });
+        Assert.Equal(HttpStatusCode.BadRequest, resume.StatusCode);
+    }
+
+    [Fact]
     public async Task Resume_RequiresUploadOwnerAndRoomAccess()
     {
         var (aliceToken, aliceId, _) = await RegAsync("alice");
