@@ -1,5 +1,5 @@
+using Amazon.Runtime;
 using ChatRoom.Api.Services;
-using Microsoft.AspNetCore.Mvc;
 
 namespace ChatRoom.Api.Middleware;
 
@@ -9,7 +9,13 @@ namespace ChatRoom.Api.Middleware;
 public class ExceptionHandlingMiddleware
 {
     private readonly RequestDelegate _next;
-    public ExceptionHandlingMiddleware(RequestDelegate next) => _next = next;
+    private readonly ILogger<ExceptionHandlingMiddleware> _logger;
+
+    public ExceptionHandlingMiddleware(RequestDelegate next, ILogger<ExceptionHandlingMiddleware> logger)
+    {
+        _next = next;
+        _logger = logger;
+    }
 
     public async Task InvokeAsync(HttpContext context)
     {
@@ -38,6 +44,23 @@ public class ExceptionHandlingMiddleware
             context.Response.ContentType = "application/json";
             await context.Response.WriteAsJsonAsync(new { error = ex.Error });
         }
+        catch (AmazonServiceException ex)
+        {
+            await WriteStorageUnavailableAsync(context, ex);
+        }
+        catch (AmazonClientException ex)
+        {
+            await WriteStorageUnavailableAsync(context, ex);
+        }
         // Anything else bubbles to UseExceptionHandler (500) registered in Program.cs.
+    }
+
+    private async Task WriteStorageUnavailableAsync(HttpContext context, Exception exception)
+    {
+        _logger.LogError(exception, "File storage request failed");
+        context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+        context.Response.Headers["Retry-After"] = "60";
+        context.Response.ContentType = "application/json";
+        await context.Response.WriteAsJsonAsync(new { detail = "File storage is temporarily unavailable" });
     }
 }

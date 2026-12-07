@@ -89,8 +89,10 @@ intentionally does not allow every origin.
 
 If an upload fails, inspect the browser Network panel: `/api/files/init` and
 `/complete` failures are API/storage errors; a failed presigned `PUT` is usually
-bucket CORS, permissions, or an expired URL. Check the API logs for the underlying
-exception rather than relying on the generic 500 response.
+bucket CORS, permissions, or an expired URL. Storage SDK failures return `503`
+with a `Retry-After` header. An `Access Denied` on `/api/files/init` is a
+server-to-R2 token, bucket-scope, or permission problem; bucket CORS only affects
+browser requests to presigned URLs. Check the API logs for the underlying exception.
 
 ## Migrations
 ```powershell

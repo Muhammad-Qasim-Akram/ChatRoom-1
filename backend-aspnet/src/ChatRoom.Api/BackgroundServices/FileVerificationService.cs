@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text.Json;
 using ChatRoom.Api.Data;
@@ -16,9 +17,13 @@ namespace ChatRoom.Api.BackgroundServices;
 public class FileVerificationService : BackgroundService
 {
     private static readonly TimeSpan Interval = TimeSpan.FromMinutes(1);
+    private static readonly TimeSpan MaxReadRetryDelay = TimeSpan.FromHours(1);
 
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<FileVerificationService> _logger;
+    private readonly ConcurrentDictionary<long, ReadRetryState> _readRetries = new();
+
+    private sealed record ReadRetryState(int Failures, DateTime RetryAfterUtc);
 
     public FileVerificationService(IServiceScopeFactory scopeFactory, ILogger<FileVerificationService> logger)
     {
@@ -59,6 +64,9 @@ public class FileVerificationService : BackgroundService
 
         foreach (var file in pending)
         {
+            if (_readRetries.TryGetValue(file.Id, out var retry) && retry.RetryAfterUtc > DateTime.UtcNow)
+                continue;
+
             string actual;
             try
             {
@@ -68,9 +76,24 @@ public class FileVerificationService : BackgroundService
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Could not read object for file {Id}", file.Id);
+                var retryState = _readRetries.AddOrUpdate(
+                    file.Id,
+                    _ => new ReadRetryState(1, DateTime.UtcNow.AddMinutes(1)),
+                    (_, previous) =>
+                    {
+                        var failures = Math.Min(previous.Failures + 1, 7);
+                        var delayMinutes = Math.Min(1 << (failures - 1), (int)MaxReadRetryDelay.TotalMinutes);
+                        return new ReadRetryState(failures, DateTime.UtcNow.AddMinutes(delayMinutes));
+                    });
+                _logger.LogWarning(
+                    ex,
+                    "Could not read object for file {Id}; retrying after {RetryAfterUtc}",
+                    file.Id,
+                    retryState.RetryAfterUtc);
                 continue;
             }
+
+            _readRetries.TryRemove(file.Id, out _);
 
             if (string.Equals(actual, file.Sha256.Trim().ToLowerInvariant(), StringComparison.Ordinal))
             {
