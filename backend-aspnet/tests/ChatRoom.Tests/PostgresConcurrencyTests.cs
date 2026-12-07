@@ -281,7 +281,8 @@ public class PostgresConcurrencyTests : IAsyncLifetime
         using var provider = services.BuildServiceProvider();
         var cleanup = new UploadCleanupService(
             provider.GetRequiredService<IServiceScopeFactory>(),
-            NullLogger<UploadCleanupService>.Instance);
+            NullLogger<UploadCleanupService>.Instance,
+            Options.Create(new StorageOptions { Bucket = "test-bucket" }));
 
         await using var lockConnection = new NpgsqlConnection(_conn);
         await lockConnection.OpenAsync();

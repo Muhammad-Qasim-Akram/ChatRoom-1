@@ -21,14 +21,19 @@ public class FileVerificationService : BackgroundService
 
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<FileVerificationService> _logger;
+    private readonly string _bucketName;
     private readonly ConcurrentDictionary<long, ReadRetryState> _readRetries = new();
 
     private sealed record ReadRetryState(int Failures, DateTime RetryAfterUtc);
 
-    public FileVerificationService(IServiceScopeFactory scopeFactory, ILogger<FileVerificationService> logger)
+    public FileVerificationService(
+        IServiceScopeFactory scopeFactory,
+        ILogger<FileVerificationService> logger,
+        Microsoft.Extensions.Options.IOptions<StorageOptions> storageOptions)
     {
         _scopeFactory = scopeFactory;
         _logger = logger;
+        _bucketName = storageOptions.Value.Bucket;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -85,11 +90,12 @@ public class FileVerificationService : BackgroundService
                         var delayMinutes = Math.Min(1 << (failures - 1), (int)MaxReadRetryDelay.TotalMinutes);
                         return new ReadRetryState(failures, DateTime.UtcNow.AddMinutes(delayMinutes));
                     });
-                _logger.LogWarning(
+                StorageErrorLog.Log(
+                    _logger,
+                    _bucketName,
+                    $"verification read for file {file.Id}; retry after {retryState.RetryAfterUtc:O}",
                     ex,
-                    "Could not read object for file {Id}; retrying after {RetryAfterUtc}",
-                    file.Id,
-                    retryState.RetryAfterUtc);
+                    LogLevel.Warning);
                 continue;
             }
 

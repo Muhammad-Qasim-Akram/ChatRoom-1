@@ -1,5 +1,7 @@
 using Amazon.Runtime;
 using ChatRoom.Api.Services;
+using ChatRoom.Api.Storage;
+using Microsoft.Extensions.Options;
 
 namespace ChatRoom.Api.Middleware;
 
@@ -10,11 +12,16 @@ public class ExceptionHandlingMiddleware
 {
     private readonly RequestDelegate _next;
     private readonly ILogger<ExceptionHandlingMiddleware> _logger;
+    private readonly string _bucketName;
 
-    public ExceptionHandlingMiddleware(RequestDelegate next, ILogger<ExceptionHandlingMiddleware> logger)
+    public ExceptionHandlingMiddleware(
+        RequestDelegate next,
+        ILogger<ExceptionHandlingMiddleware> logger,
+        IOptions<StorageOptions> storageOptions)
     {
         _next = next;
         _logger = logger;
+        _bucketName = storageOptions.Value.Bucket;
     }
 
     public async Task InvokeAsync(HttpContext context)
@@ -57,7 +64,7 @@ public class ExceptionHandlingMiddleware
 
     private async Task WriteStorageUnavailableAsync(HttpContext context, Exception exception)
     {
-        _logger.LogError(exception, "File storage request failed");
+        StorageErrorLog.Log(_logger, _bucketName, "API request", exception);
         context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
         context.Response.Headers["Retry-After"] = "60";
         context.Response.ContentType = "application/json";

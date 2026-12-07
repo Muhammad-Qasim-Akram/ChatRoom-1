@@ -54,7 +54,7 @@ API from `src/ChatRoom.Api` using user-secrets:
 ```powershell
 dotnet user-secrets set "Storage:Endpoint" "https://<ACCOUNT_ID>.r2.cloudflarestorage.com"
 dotnet user-secrets set "Storage:Region" "auto"
-dotnet user-secrets set "Storage:Bucket" "chatroom-dev"
+dotnet user-secrets set "Storage:Bucket" "chatroom-buc"
 dotnet user-secrets set "Storage:AccessKey" "<R2_ACCESS_KEY_ID>"
 dotnet user-secrets set "Storage:SecretKey" "<R2_SECRET_ACCESS_KEY>"
 ```

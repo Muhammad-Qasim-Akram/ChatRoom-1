@@ -59,7 +59,12 @@ public class S3FileStorage : IFileStorage
             catch (AmazonS3Exception e) when (
                 e.ErrorCode is "NotImplemented" or "MethodNotAllowed" or "AccessDenied")
             {
-                _logger.LogWarning(e, "Could not probe bucket {Bucket}; continuing with configured storage", _opt.Bucket);
+                StorageErrorLog.Log(
+                    _logger,
+                    _opt.Bucket,
+                    "GetBucketLocation (continuing with configured storage)",
+                    e,
+                    LogLevel.Warning);
             }
             _bucketEnsured = true;
         }

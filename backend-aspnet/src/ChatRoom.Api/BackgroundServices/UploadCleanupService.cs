@@ -2,6 +2,7 @@ using ChatRoom.Api.Data;
 using ChatRoom.Api.Data.Entities;
 using ChatRoom.Api.Storage;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 
 namespace ChatRoom.Api.BackgroundServices;
 
@@ -14,11 +15,16 @@ public class UploadCleanupService : BackgroundService
 
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<UploadCleanupService> _logger;
+    private readonly string _bucketName;
 
-    public UploadCleanupService(IServiceScopeFactory scopeFactory, ILogger<UploadCleanupService> logger)
+    public UploadCleanupService(
+        IServiceScopeFactory scopeFactory,
+        ILogger<UploadCleanupService> logger,
+        IOptions<StorageOptions> storageOptions)
     {
         _scopeFactory = scopeFactory;
         _logger = logger;
+        _bucketName = storageOptions.Value.Bucket;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -57,7 +63,10 @@ public class UploadCleanupService : BackgroundService
                 if (u.StorageUploadId is not null)
                     await storage.AbortAsync(u.StorageKey, u.StorageUploadId, ct);
             }
-            catch (Exception ex) { _logger.LogWarning(ex, "Abort failed for upload {Id}", u.Id); }
+            catch (Exception ex)
+            {
+                StorageErrorLog.Log(_logger, _bucketName, $"abort upload {u.Id}", ex, LogLevel.Warning);
+            }
             u.Status = FileUploadStatus.Aborted;
 
             // A dedup upload that was abandoned must re-arm the deletion timer for its file
@@ -107,7 +116,7 @@ public class UploadCleanupService : BackgroundService
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogWarning(ex, "Delete failed for file {Id}", locked.Id);
+                    StorageErrorLog.Log(_logger, _bucketName, $"delete file {locked.Id}", ex, LogLevel.Warning);
                     await tx.RollbackAsync(ct);
                     continue;
                 }
