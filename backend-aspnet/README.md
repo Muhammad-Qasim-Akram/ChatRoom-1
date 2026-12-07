@@ -47,10 +47,35 @@ and WebSocket at `ws://localhost:5086`. Override these at build time with
 on different hosts.
 
 File bytes are uploaded directly from the browser to S3-compatible storage using
-presigned multipart URLs. Start local MinIO with `docker compose up -d minio`, then
-configure the API from `src/ChatRoom.Api`:
+presigned multipart URLs. For Cloudflare R2, create a bucket and an API token scoped
+to that bucket with **Object Read** and **Object Write** permissions. Configure the
+API from `src/ChatRoom.Api` using user-secrets:
 
 ```powershell
+dotnet user-secrets set "Storage:Endpoint" "https://<ACCOUNT_ID>.r2.cloudflarestorage.com"
+dotnet user-secrets set "Storage:Region" "auto"
+dotnet user-secrets set "Storage:Bucket" "chatroom-dev"
+dotnet user-secrets set "Storage:AccessKey" "<R2_ACCESS_KEY_ID>"
+dotnet user-secrets set "Storage:SecretKey" "<R2_SECRET_ACCESS_KEY>"
+```
+
+Do not commit these values or put production credentials in a development machine's
+user-secrets. When using `Storage:Endpoint`, leave `Storage:ServiceUrl` unset; a
+non-empty `ServiceUrl` takes precedence over `Endpoint`. The equivalent environment
+variables are `Storage__Endpoint`, `Storage__Region`, `Storage__Bucket`,
+`Storage__AccessKey`, and `Storage__SecretKey`.
+
+Configure the R2 bucket's CORS policy separately from API CORS. For local
+development, allow origin `http://localhost:3000`, methods `GET`, `PUT`, and `HEAD`,
+allow the request headers required by the browser (using `*` is supported), and
+expose the `ETag` response header. `ETag` must be exposed for multipart upload
+completion. For production, add the exact HTTPS frontend origin to the production
+bucket's CORS rule. Keep development and production buckets and API tokens separate.
+
+Local MinIO remains available for development without R2:
+
+```powershell
+docker compose up -d minio
 dotnet user-secrets set "Storage:ServiceUrl" "http://localhost:9000"
 dotnet user-secrets set "Storage:AccessKey" "minioadmin"
 dotnet user-secrets set "Storage:SecretKey" "minioadmin"
@@ -58,17 +83,9 @@ dotnet user-secrets set "Storage:Bucket" "chatroom"
 dotnet user-secrets set "Storage:Region" "us-east-1"
 ```
 
-These are local-development credentials only. For production, use the provider's
-endpoint, access key, secret key, bucket, and signing region via secret environment
-variables (`Storage__ServiceUrl`, `Storage__AccessKey`, `Storage__SecretKey`,
-`Storage__Bucket`, and `Storage__Region`).
-
-Configure the bucket's CORS policy separately from API CORS. Allow the frontend
-origin, `PUT`, `GET`, and `HEAD`; allow the headers required by the provider and
-expose `ETag` so the browser can complete multipart uploads. For local MinIO, the
-origin is `http://localhost:3000`. For the API, production must set
-`Cors__Origins__0` (and additional indexed values for additional origins) to the
-exact frontend origin. The API intentionally does not allow every origin.
+For the API, production must separately set `Cors__Origins__0` (and additional
+indexed values for additional origins) to the exact frontend origin. The API
+intentionally does not allow every origin.
 
 If an upload fails, inspect the browser Network panel: `/api/files/init` and
 `/complete` failures are API/storage errors; a failed presigned `PUT` is usually
