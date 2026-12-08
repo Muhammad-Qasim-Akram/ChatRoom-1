@@ -1,6 +1,6 @@
 # Calls and voice notes - Phase 0 plan v3
 
-**Status:** Phase 1 implementation is complete and awaiting user review. The migration remains unapplied; PostgreSQL migration and race validation are blocked until the user provides a restored test database.
+**Status:** Phase 2 is blocked before product UI. The approved packages are installed and the baseline checks pass, but TypeScript 4.9.5 cannot parse the pinned LiveKit client declarations when imported. Waiting for the user's package/TypeScript decision and PostgreSQL test result. The Phase 1 migration remains unapplied.
 **Branch:** `calls`, based on current `origin/main` at `b3929fa`.
 **Approval gate:** Stop at the end of Phase 1 for review. Do not start Phase 2 until separately approved.
 
@@ -103,7 +103,9 @@ Calls are allowed only in direct and private rooms. Add `Calls:EnablePublicRooms
 
 Scope: direct rooms only; backend primitives from Phase 1 remain available for private rooms, but group UI waits for Phase 3.
 
-- Before implementing UI, install the pinned LiveKit packages, then run `tsc --noEmit` and the production build. Report any incompatibility with the repository's pinned TypeScript 4.9.5. Ask before adding frontend test dependencies.
+- Pre-UI setup completed 2026-12-08: installed `livekit-client@2.26.2` and `@livekit/components-react@2.9.26`.
+- LiveKit declarations require TypeScript syntax newer than TypeScript 4.9.5. The approved upgrade is pinned to `typescript@5.9.3`; `tsc --noEmit` and the CRA production build pass.
+- A development-only `/__call-smoke` route is available after starting the frontend. It is excluded from the production route set and does not store LiveKit tokens. It is solely for the approved real two-browser-session LiveKit test.
 - Before building Phase 2 UI, the user will set the LiveKit user-secrets and manually test one real call between two browser sessions against the configured project. Provide the exact steps; do not read, set, or change user-secrets, and do not automate browser UI.
 - Add strict call DTOs and client/server WebSocket frame types in `frontend/src/types/`; handle every server frame exhaustively in `ConversationView`.
 - Add an in-chat call-in-progress banner and direct-call entry points.
