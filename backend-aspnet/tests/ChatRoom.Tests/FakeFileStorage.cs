@@ -14,6 +14,8 @@ public class FakeFileStorage : IFileStorage
     public string? LastUploadId { get; private set; }
     public string? LastPresignKey { get; private set; }
     public bool FailDeletes { get; set; }
+    public bool FailReads { get; set; }
+    public int OpenReadCalls { get; private set; }
     public IReadOnlyList<int> LastPresignedPartNumbers { get; private set; } = Array.Empty<int>();
 
     public bool HasObject(string key) => _objects.ContainsKey(key);
@@ -103,6 +105,8 @@ public class FakeFileStorage : IFileStorage
 
     public Task<StorageObjectRef> OpenReadAsync(string key, CancellationToken ct)
     {
+        OpenReadCalls++;
+        if (FailReads) throw new IOException("Simulated storage read failure");
         var data = _objects[key];
         return Task.FromResult(new StorageObjectRef(new MemoryStream(data), data.Length));
     }

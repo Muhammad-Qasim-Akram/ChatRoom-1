@@ -79,8 +79,7 @@ namespace ChatRoom.Api.Migrations
                         .HasColumnName("storage_key");
 
                     b.Property<string>("StorageUploadId")
-                        .HasMaxLength(255)
-                        .HasColumnType("character varying(255)")
+                        .HasColumnType("text")
                         .HasColumnName("storage_upload_id");
 
                     b.Property<long>("UserId")

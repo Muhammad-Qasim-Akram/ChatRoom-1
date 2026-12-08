@@ -206,4 +206,43 @@ public class DedupTests
         }
         finally { ResetEnv(); f.Dispose(); }
     }
+
+    [Fact]
+    public async Task Verification_ReadFailureUsesBackoffAndLeavesFilePending()
+    {
+        var f = MakeFactory();
+        try
+        {
+            f.Storage.FailReads = true;
+            long fileId;
+            using (var db = f.CreateContext())
+            {
+                var file = new StoredFile
+                {
+                    Sha256 = Sha256(Encoding.ASCII.GetBytes("expected")),
+                    Size = 8,
+                    DetectedMime = "application/octet-stream",
+                    StorageKey = "temporarily-unavailable",
+                    Status = StoredFileStatus.Pending,
+                    RefCount = 0,
+                    CreatedAt = DateTime.UtcNow,
+                };
+                db.StoredFiles.Add(file);
+                await db.SaveChangesAsync();
+                fileId = file.Id;
+            }
+
+            using (var scope = f.Services.CreateScope())
+            {
+                var verify = scope.ServiceProvider.GetServices<IHostedService>().OfType<FileVerificationService>().First();
+                await verify.RunOnceAsync(CancellationToken.None);
+                await verify.RunOnceAsync(CancellationToken.None);
+            }
+
+            Assert.Equal(1, f.Storage.OpenReadCalls);
+            using var check = f.CreateContext();
+            Assert.Equal(StoredFileStatus.Pending, (await check.StoredFiles.FindAsync(fileId))!.Status);
+        }
+        finally { ResetEnv(); f.Dispose(); }
+    }
 }

@@ -1,19 +1,19 @@
 import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { loginUser, registerUser, getProfile } from '../api/auth';
-import type { LoginRequest, RegisterRequest, TokenResponse } from '../types';
-import './LoginPage.css';
+import { loginUser, getProfile } from '../api/auth';
+import type { LoginRequest, TokenResponse } from '../types';
+import { Lock, Eye, EyeOff } from 'lucide-react';
 
 export default function LoginPage() {
-  const [mode, setMode] = useState<'login' | 'register'>('login');
   const [username, setUsername] = useState<string>('');
-  const [email, setEmail] = useState<string>('');
   const [password, setPassword] = useState<string>('');
+  const [showPassword, setShowPassword] = useState<boolean>(false);
+  const [rememberMe, setRememberMe] = useState<boolean>(false);
   const [error, setError] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(false);
 
-  const { login } = useAuth();
+  const { login, logoutError } = useAuth();
   const navigate = useNavigate();
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -22,25 +22,13 @@ export default function LoginPage() {
     setLoading(true);
 
     try {
-      const registerData: RegisterRequest | null = mode === 'register'
-        ? { username, email, password, password2: password }
-        : null;
-
-      if (registerData) {
-        await registerUser(registerData);
-      }
-
       const loginData: LoginRequest = { username, password };
       const res = await loginUser(loginData);
       const tokens: TokenResponse = res.data;
 
-      localStorage.setItem('access_token', tokens.access);
-
-      const profileRes = await getProfile();
-
-      login(profileRes.data, tokens);
+      const profileRes = await getProfile(tokens.access);
+      login(profileRes.data, tokens, rememberMe);
       navigate('/rooms');
-
     } catch (err) {
       const data = (err as { response?: { data: Record<string, unknown> } }).response?.data;
       if (data) {
@@ -55,69 +43,100 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="login-page">
-      <div className="login-box">
-
-        <div className="login-header">
-          <span className="login-logo">CR</span>
-          <h1>ChatRoom</h1>
-          <p>{mode === 'login' ? 'sign in to continue' : 'create an account'}</p>
+    <div className="auth-page">
+      <div className="auth-layout">
+        {/* Left panel — brand */}
+        <div className="auth-brand-panel">
+          <div className="brand-content">
+            <div className="brand-logo">CR</div>
+            <h1 className="brand-name">ChatRoom</h1>
+            <p className="brand-tagline">Connect. Chat. Share.</p>
+          </div>
         </div>
 
-        <form onSubmit={handleSubmit} className="login-form">
-
-          <div className="field">
-            <label>username</label>
-            <input
-              type="text"
-              value={username}
-              onChange={e => setUsername(e.target.value)}
-              placeholder="your username"
-              required
-              autoFocus
-            />
-          </div>
-
-          {mode === 'register' && (
-            <div className="field">
-              <label>email</label>
-              <input
-                type="email"
-                value={email}
-                onChange={e => setEmail(e.target.value)}
-                placeholder="your@email.com"
-                required
-              />
+        {/* Right panel — form */}
+        <div className="auth-form-panel">
+          <div className="form-card">
+            <div className="form-header">
+              <h2>Welcome back</h2>
+              <p className="form-subtitle">
+                Sign in to your account to continue
+              </p>
             </div>
-          )}
 
-          <div className="field">
-            <label>password</label>
-            <input
-              type="password"
-              value={password}
-              onChange={e => setPassword(e.target.value)}
-              placeholder="••••••••"
-              required
-            />
+            {logoutError && <p className="logout-warning" role="status">{logoutError}</p>}
+
+            <form onSubmit={handleSubmit} className="auth-form">
+              <div className="field">
+                <label>Username</label>
+                <div className="input-with-icon">
+                  <input
+                    type="text"
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    placeholder="ahmedraza"
+                    required
+                    autoFocus
+                  />
+                </div>
+              </div>
+
+              <div className="field">
+                <label>Password</label>
+                <div className="input-with-icon">
+                  <Lock size={16} className="input-icon" />
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="••••••••"
+                    required
+                  />
+                  <button
+                    type="button"
+                    className="toggle-password"
+                    onClick={() => setShowPassword(!showPassword)}
+                    title="Show password"
+                  >
+                    {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                  </button>
+                </div>
+              </div>
+
+              <div className="field remember-row">
+                <label className="checkbox-label">
+                  <input
+                    type="checkbox"
+                    checked={rememberMe}
+                    onChange={(e) => setRememberMe(e.target.checked)}
+                  />
+                  Remember me
+                </label>
+                <Link to="/forgot-password" className="forgot-link">
+                  Forgot password?
+                </Link>
+              </div>
+
+              {error && <p className="error-msg">{error}</p>}
+
+              <button type="submit" className="submit-btn" disabled={loading}>
+                {loading ? '...' : 'Sign in'}
+              </button>
+            </form>
+
+            <div className="form-footer">
+              <p>Don't have an account?{' '}
+                <button
+                  type="button"
+                  className="link-btn"
+                  onClick={() => { navigate('/register'); }}
+                >
+                  Sign up
+                </button>
+              </p>
+            </div>
           </div>
-
-          {error && <p className="error-msg">{error}</p>}
-
-          <button type="submit" className="submit-btn" disabled={loading}>
-            {loading ? '...' : mode === 'login' ? 'sign in' : 'create account'}
-          </button>
-
-        </form>
-
-        <div className="login-footer">
-          {mode === 'login' ? (
-            <p>no account? <button className="link-btn" onClick={() => { setMode('register'); setError(''); }}>register</button></p>
-          ) : (
-            <p>have an account? <button className="link-btn" onClick={() => { setMode('login'); setError(''); }}>sign in</button></p>
-          )}
         </div>
-
       </div>
     </div>
   );

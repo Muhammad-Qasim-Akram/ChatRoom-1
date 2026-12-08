@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useAuth } from '../context/AuthContext';
+import { Bell, Plus } from 'lucide-react';
 import {
   getRooms,
   createRoom,
@@ -27,7 +27,6 @@ export default function RoomsPage() {
   const [notifications, setNotifications] = useState<NotificationDto[]>([]);
   const [showNotifs, setShowNotifs] = useState<boolean>(false);
 
-  const { user, logout } = useAuth();
   const navigate = useNavigate();
 
   useEffect(() => {
@@ -128,21 +127,16 @@ export default function RoomsPage() {
     navigate(`/rooms/${slug}`);
   };
 
-  const handleLogout = () => {
-    logout();
-    navigate('/');
-  };
-
   const directRooms = rooms.filter((r) => r.type === 'direct');
   const normalRooms = rooms.filter((r) => r.type !== 'direct');
   const isDirect = selectedMembers.length === 1;
 
   const renderRoom = (room: RoomDto) => (
-    <div key={room.id} className="room-item" onClick={() => handleJoinRoom(room.slug)}>
+    <button key={room.id} type="button" className="room-item" onClick={() => handleJoinRoom(room.slug)}>
       <div className="room-item-left">
         <span className="room-hash">{room.type === 'direct' ? '@' : '#'}</span>
         <div>
-          <p className="room-name">{room.name}</p>
+          <p className="rooms-room-name">{room.name}</p>
           <p className="room-meta">
             {room.type === 'direct' ? 'direct message' : `${room.message_count} messages · ${room.members_count} members`}
             {room.type === 'private' ? ' · private' : ''}
@@ -150,21 +144,27 @@ export default function RoomsPage() {
         </div>
       </div>
       <span className="room-arrow">→</span>
-    </div>
+    </button>
   );
 
   return (
     <div className="rooms-page">
       <header className="rooms-header">
-        <div className="rooms-header-left">
-          <span className="rooms-logo">CR</span>
-          <span className="rooms-title">ChatRoom</span>
+        <div className="rooms-heading">
+          <h1>Chats</h1>
+          <p>Start a conversation or open one of your rooms.</p>
         </div>
         <div className="rooms-header-right">
           <div className="notif-wrap">
-            <button className="notif-btn" onClick={handleBellClick}>
-              <span>🔔</span>
-              {unreadCount > 0 && <span className="notif-badge">{unreadCount}</span>}
+            <button
+              type="button"
+              className="rooms-notif-btn"
+              aria-label="Notifications"
+              aria-expanded={showNotifs}
+              onClick={handleBellClick}
+            >
+              <Bell size={18} />
+              {unreadCount > 0 && <span className="rooms-notif-badge">{unreadCount}</span>}
             </button>
             {showNotifs && (
               <div className="notif-dropdown">
@@ -173,33 +173,40 @@ export default function RoomsPage() {
                   <p className="notif-empty">no notifications</p>
                 ) : (
                   notifications.slice(0, 10).map((n) => (
-                    <div key={n.id} className="notif-item" onClick={() => { if (n.room_slug === null) return; navigate(`/rooms/${n.room_slug}`); setShowNotifs(false); }}>
+                    <button
+                      type="button"
+                      key={n.id}
+                      className="notif-item"
+                      onClick={() => {
+                        if (n.room_slug === null) return;
+                        navigate(`/rooms/${n.room_slug}`);
+                        setShowNotifs(false);
+                      }}
+                    >
                       <p className="notif-preview">{n.preview}</p>
                       <p className="notif-room">#{n.room_slug}</p>
-                    </div>
+                    </button>
                   ))
                 )}
               </div>
             )}
           </div>
-          <a className="gitbtn" href="https://github.com/Qasim-Akram/ChatRoom" target="_blank" rel="noopener noreferrer">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="white" aria-hidden="true">
-              <path d="M12 0C5.374 0 0 5.373 0 12c0 5.302 3.438 9.8 8.207 11.387.599.111.793-.261.793-.577v-2.234c-3.338.726-4.033-1.416-4.033-1.416-.546-1.387-1.333-1.756-1.333-1.756-1.089-.745.083-.729.083-.729 1.205.084 1.839 1.237 1.839 1.237 1.07 1.834 2.807 1.304 3.492.997.107-.775.418-1.305.762-1.604-2.665-.305-5.467-1.334-5.467-5.931 0-1.311.469-2.381 1.236-3.221-.124-.303-.535-1.524.117-3.176 0 0 1.008-.322 3.301 1.23A11.509 11.509 0 0112 5.803c1.02.005 2.047.138 3.006.404 2.291-1.552 3.297-1.23 3.297-1.23.653 1.653.242 2.874.118 3.176.77.84 1.235 1.911 1.235 3.221 0 4.609-2.807 5.624-5.479 5.921.43.372.823 1.102.823 2.222v3.293c0 .319.192.694.801.576C20.566 21.797 24 17.3 24 12c0-6.627-5.373-12-12-12z" />
-            </svg>
-          </a>
-          <span className="rooms-username">{user?.username}</span>
-          <button className="logout-btn" onClick={handleLogout}>sign out</button>
         </div>
       </header>
 
       <main className="rooms-main">
         <div className="rooms-top">
           <div>
-            <h2>rooms</h2>
+            <h2>Rooms</h2>
             <p className="rooms-count">{rooms.length} available</p>
           </div>
-          <button className="new-room-btn" onClick={() => { setShowForm(!showForm); setError(''); }}>
-            {showForm ? 'cancel' : '+ new room'}
+          <button
+            type="button"
+            className="new-room-btn"
+            onClick={() => { setShowForm(!showForm); setError(''); }}
+          >
+            {!showForm && <Plus size={16} />}
+            {showForm ? 'Cancel' : 'New room'}
           </button>
         </div>
 
@@ -210,35 +217,39 @@ export default function RoomsPage() {
                 type="text"
                 value={newRoomName}
                 onChange={e => setNewRoomName(e.target.value)}
-                placeholder="room name"
+                placeholder="Room name"
                 autoFocus
                 maxLength={50}
               />
             )}
 
             {!isDirect && (
-              <select value={roomType} onChange={e => setRoomType(e.target.value as 'public' | 'private')} style={{ padding: '6px' }}>
+              <select
+                className="room-type-select"
+                value={roomType}
+                onChange={e => setRoomType(e.target.value as 'public' | 'private')}
+              >
                 <option value="public">public</option>
                 <option value="private">private</option>
               </select>
             )}
 
             {/* Member picker */}
-            <div style={{ position: 'relative' }}>
+            <div className="member-search-wrap">
               <input
                 type="text"
                 value={memberQuery}
                 onChange={e => setMemberQuery(e.target.value)}
-                placeholder="add members by username (min 2 chars)"
+                placeholder="Add members by username"
               />
               {memberResults.length > 0 && (
-                <div style={{ position: 'absolute', zIndex: 5, background: '#1a1a1a', border: '1px solid #333', borderRadius: 6, marginTop: 2, width: '100%' }}>
+                <div className="member-search-results">
                   {memberResults.map((u) => (
                     <button
                       type="button"
                       key={u.id}
+                      className="member-search-result"
                       onClick={() => addMember(u)}
-                      style={{ display: 'block', width: '100%', textAlign: 'left', padding: '6px 10px', background: 'transparent', border: 'none', color: '#eee', cursor: 'pointer' }}
                     >
                       {u.username}
                     </button>
@@ -248,29 +259,31 @@ export default function RoomsPage() {
             </div>
 
             {selectedMembers.length > 0 && (
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+              <div className="selected-members">
                 {selectedMembers.map((m) => (
-                  <span
+                  <button
+                    type="button"
                     key={m.id}
+                    className="selected-member"
+                    aria-label={`Remove ${m.username}`}
                     onClick={() => removeMember(m.id)}
-                    style={{ background: '#2a2a2a', border: '1px solid #444', borderRadius: 12, padding: '2px 8px', fontSize: 12, cursor: 'pointer' }}
                   >
-                    {m.username} ×
-                  </span>
+                    {m.username}<span aria-hidden="true">×</span>
+                  </button>
                 ))}
               </div>
             )}
 
             {isDirect && (
-              <p style={{ color: '#8fd', fontSize: 13 }}>
+              <p className="direct-room-note">
                 This will be a private chat with {selectedMembers[0].username}
               </p>
             )}
 
             <button type="submit" disabled={creating}>
-              {creating ? '...' : (isDirect ? 'start chat' : 'create')}
+              {creating ? 'Creating…' : (isDirect ? 'Start chat' : 'Create room')}
             </button>
-            {error && <p className="form-error">{error}</p>}
+            {error && <p className="form-error" role="alert">{error}</p>}
           </form>
         )}
 
@@ -284,13 +297,13 @@ export default function RoomsPage() {
             <>
               {directRooms.length > 0 && (
                 <>
-                  <p className="rooms-count" style={{ marginTop: 8 }}>direct messages</p>
+                  <p className="room-section-label">Direct messages</p>
                   {directRooms.map(renderRoom)}
                 </>
               )}
               {normalRooms.length > 0 && (
                 <>
-                  <p className="rooms-count" style={{ marginTop: 12 }}>rooms</p>
+                  <p className="room-section-label">Rooms</p>
                   {normalRooms.map(renderRoom)}
                 </>
               )}

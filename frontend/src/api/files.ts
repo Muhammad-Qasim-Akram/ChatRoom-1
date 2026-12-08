@@ -83,21 +83,26 @@ async function sha256Hex(blob: Blob): Promise<string> {
 }
 
 // Stream-hash a file in a Web Worker. onProgress(0..1).
+type HashWorkerMessage =
+  | { type: 'progress'; progress: number }
+  | { type: 'done'; sha256: string }
+  | { type: 'error'; error: string };
+
 function hashFile(file: File, onProgress?: (progress: number) => void): Promise<string> {
   return new Promise((resolve, reject) => {
     const worker = new Worker(
       new URL('../workers/hash.worker.ts', import.meta.url)
     );
-    worker.onmessage = (e) => {
-      const d = e.data as { type: string; progress?: number; sha256?: string; error?: string };
+    worker.onmessage = (e: MessageEvent<HashWorkerMessage>) => {
+      const d = e.data;
       if (d.type === 'progress') {
-        onProgress && onProgress(d.progress!);
+        onProgress?.(d.progress);
       } else if (d.type === 'done') {
         worker.terminate();
-        resolve(d.sha256!);
+        resolve(d.sha256);
       } else if (d.type === 'error') {
         worker.terminate();
-        reject(new Error(d.error!));
+        reject(new Error(d.error));
       }
     };
     worker.onerror = () => {
@@ -292,7 +297,10 @@ export async function uploadFile(
       }
       if (signal && signal.aborted) throw new Error('aborted');
       await api.post(`/files/${uploadId}/possession`, { proofs });
-      return { uploadId, fileId: init.file_id!, dedup: true, skippedParts: 0 };
+      if (init.file_id === null) {
+        throw new Error('Deduplication response did not include a file id.');
+      }
+      return { uploadId, fileId: init.file_id, dedup: true, skippedParts: 0 };
     }
 
     partSize = init.part_size;

@@ -57,9 +57,14 @@ public class S3FileStorage : IFileStorage
                 await _s3.PutBucketAsync(new PutBucketRequest { BucketName = _opt.Bucket, UseClientRegion = true }, ct);
             }
             catch (AmazonS3Exception e) when (
-                e.ErrorCode is "NotImplemented" or "MethodNotAllowed" or "AccessDenied")
+                e.ErrorCode is "NotImplemented" or "MethodNotAllowed" or "AccessDenied" or "NoSuchKey")
             {
-                _logger.LogWarning(e, "Could not probe bucket {Bucket}; continuing with configured storage", _opt.Bucket);
+                StorageErrorLog.Log(
+                    _logger,
+                    _opt.Bucket,
+                    "GetBucketLocation probe (continuing with configured storage)",
+                    e,
+                    LogLevel.Warning);
             }
             _bucketEnsured = true;
         }
@@ -70,12 +75,21 @@ public class S3FileStorage : IFileStorage
     {
         await EnsureBucketAsync(ct);
 
-        var create = await _s3.InitiateMultipartUploadAsync(new InitiateMultipartUploadRequest
+        InitiateMultipartUploadResponse create;
+        try
         {
-            BucketName = _opt.Bucket,
-            Key = K(key),
-            ContentType = contentType,
-        }, ct);
+            create = await _s3.InitiateMultipartUploadAsync(new InitiateMultipartUploadRequest
+            {
+                BucketName = _opt.Bucket,
+                Key = K(key),
+                ContentType = contentType,
+            }, ct);
+        }
+        catch (AmazonS3Exception e)
+        {
+            StorageErrorLog.Log(_logger, _opt.Bucket, "InitiateMultipartUpload", e);
+            throw;
+        }
 
         var partNumbers = Enumerable.Range(1, partCount).ToArray();
         return new InitiatedUpload(create.UploadId, CreatePartUrls(key, create.UploadId, partNumbers));
@@ -238,6 +252,7 @@ public class S3FileStorage : IFileStorage
             BucketName = _opt.Bucket,
             Key = K(key),
             ContentType = contentType,
+            UseChunkEncoding = false,
             InputStream = ms,
         }, ct);
     }

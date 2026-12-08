@@ -35,7 +35,7 @@ public class AuthController : ControllerBase
         => Ok(await _auth.RefreshAsync(request, ct));
 
     [HttpPost("logout")]
-    [Authorize]
+    [AllowAnonymous]
     public async Task<IActionResult> Logout([FromBody] LogoutRequest request, CancellationToken ct)
     {
         await _auth.LogoutAsync(request, ct);

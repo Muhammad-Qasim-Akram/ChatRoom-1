@@ -1,45 +1,53 @@
 import React from 'react';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { AppShell } from './components/layout/NavigationSidebar';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import ForgotPasswordPage from './pages/ForgotPasswordPage';
 import LoginPage from './pages/LoginPage';
-import RoomsPage from './pages/RoomsPage';
+import RegisterPage from './pages/RegisterPage';
+import VerifyEmailPage from './pages/VerifyEmailPage';
 import ChatPage from './pages/ChatPage';
+import RoomsPage from './pages/RoomsPage';
 
-function ProtectedRoute({ children }: { children: React.ReactNode }) {
+function AppRoutes() {
   const { user, loading } = useAuth();
 
   if (loading) {
-    return <div style={{ color: '#444', padding: 40, fontFamily: 'monospace' }}>loading...</div>;
+    return <div className="loading-screen">Loading…</div>;
   }
 
   if (!user) {
-    return <Navigate to="/" replace />;
+    return (
+      <Routes>
+        <Route path="/" element={<Navigate to="/login" replace />} />
+        <Route path="/login" element={<LoginPage />} />
+        <Route path="/register" element={<RegisterPage />} />
+        <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+        <Route path="/verify-email" element={<VerifyEmailPage />} />
+        <Route path="*" element={<Navigate to="/login" replace />} />
+      </Routes>
+    );
   }
 
-  return <>{children}</>;
+  return (
+    <AppShell>
+      <Routes>
+        <Route path="/" element={<Navigate to="/rooms" replace />} />
+        <Route path="/login" element={<Navigate to="/rooms" replace />} />
+        <Route path="/register" element={<Navigate to="/rooms" replace />} />
+        <Route path="/rooms" element={<RoomsPage />} />
+        <Route path="/rooms/:slug" element={<ChatPage />} />
+        <Route path="*" element={<Navigate to="/rooms" replace />} />
+      </Routes>
+    </AppShell>
+  );
 }
 
 export default function App() {
   return (
     <AuthProvider>
       <BrowserRouter>
-        <Routes>
-          <Route path="/" element={<LoginPage />} />
-
-          <Route path="/rooms" element={
-            <ProtectedRoute>
-              <RoomsPage />
-            </ProtectedRoute>
-          } />
-
-          <Route path="/rooms/:slug" element={
-            <ProtectedRoute>
-              <ChatPage />
-            </ProtectedRoute>
-          } />
-
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
+        <AppRoutes />
       </BrowserRouter>
     </AuthProvider>
   );
