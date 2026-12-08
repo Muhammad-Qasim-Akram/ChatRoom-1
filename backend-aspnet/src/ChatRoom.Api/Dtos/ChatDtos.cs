@@ -29,6 +29,8 @@ public class MessageDto
     public string SenderUsername { get; set; } = "";
     public string Content { get; set; } = "";
     public DateTime Timestamp { get; set; }
+    public string MessageType { get; set; } = "text";
+    public Guid? CallId { get; set; }
     public List<MessageReactionDto> Reactions { get; set; } = new();
     public List<AttachmentDto> Attachments { get; set; } = new();
 }

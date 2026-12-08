@@ -22,17 +22,30 @@ public class ChatWebSocketMiddleware
 {
     private readonly RequestDelegate _next;
     private readonly IRoomConnectionManager _manager;
+    private readonly IUserConnectionManager _userConnections;
     private readonly JwtOptions _jwt;
 
-    public ChatWebSocketMiddleware(RequestDelegate next, IRoomConnectionManager manager, IOptions<JwtOptions> jwt)
+    public ChatWebSocketMiddleware(
+        RequestDelegate next,
+        IRoomConnectionManager manager,
+        IUserConnectionManager userConnections,
+        IOptions<JwtOptions> jwt)
     {
         _next = next;
         _manager = manager;
+        _userConnections = userConnections;
         _jwt = jwt.Value;
     }
 
     public async Task InvokeAsync(HttpContext context)
     {
+        if (context.WebSockets.IsWebSocketRequest &&
+            (context.Request.Path == "/ws/user" || context.Request.Path == "/ws/user/"))
+        {
+            await HandleUserSocketAsync(context);
+            return;
+        }
+
         // Only handle websocket requests on /ws/chat/{slug}; everything else flows on.
         if (!context.WebSockets.IsWebSocketRequest ||
             !context.Request.Path.StartsWithSegments("/ws/chat"))
@@ -46,7 +59,7 @@ public class ChatWebSocketMiddleware
         var group = $"chat_{slug}";
 
         // 1) Authenticate the access token from ?token= (browsers can't set WS headers).
-        var user = await AuthenticateAsync(context, slug);
+        var user = await AuthenticateAsync(context);
         if (user is null)
         {
             context.Response.StatusCode = StatusCodes.Status401Unauthorized;
@@ -81,6 +94,45 @@ public class ChatWebSocketMiddleware
             await realtime.SetOnlineAsync(user, false, CancellationToken.None);
             await _manager.BroadcastAsync(group, JsonSerializer.Serialize(new { type = "user_leave", username = user.Username }), CancellationToken.None);
             await _manager.RemoveAsync(group, connection, CancellationToken.None);
+            socket.Dispose();
+        }
+    }
+
+    private async Task HandleUserSocketAsync(HttpContext context)
+    {
+        var user = await AuthenticateAsync(context);
+        if (user is null)
+        {
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            return;
+        }
+
+        var socket = await context.WebSockets.AcceptWebSocketAsync();
+        var clientId = context.Request.Query["client_id"].FirstOrDefault();
+        if (string.IsNullOrWhiteSpace(clientId) || clientId.Length > 80)
+            clientId = Guid.NewGuid().ToString("N");
+        var connection = new RoomConnection(socket, clientId);
+        await _userConnections.AddAsync(user.Id, connection, CancellationToken.None);
+
+        try
+        {
+            var buffer = new byte[1024];
+            while (socket.State == WebSocketState.Open)
+            {
+                var result = await socket.ReceiveAsync(
+                    new ArraySegment<byte>(buffer),
+                    context.RequestAborted);
+                if (result.MessageType == WebSocketMessageType.Close)
+                    break;
+            }
+        }
+        finally
+        {
+            await _userConnections.RemoveAsync(user.Id, connection, CancellationToken.None);
+            if (socket.State == WebSocketState.Open)
+                await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, null, CancellationToken.None);
+            else if (socket.State == WebSocketState.CloseReceived)
+                await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, null, CancellationToken.None);
             socket.Dispose();
         }
     }
@@ -180,7 +232,7 @@ public class ChatWebSocketMiddleware
         }
     }
 
-    private async Task<Data.Entities.User?> AuthenticateAsync(HttpContext context, string slug)
+    private async Task<Data.Entities.User?> AuthenticateAsync(HttpContext context)
     {
         var token = context.Request.Query["token"].FirstOrDefault();
         if (string.IsNullOrEmpty(token)) return null;

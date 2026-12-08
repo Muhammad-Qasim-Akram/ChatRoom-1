@@ -1,0 +1,92 @@
+using System.Collections.Concurrent;
+using System.Net.WebSockets;
+
+namespace ChatRoom.Api.Realtime;
+
+public interface IUserConnectionManager
+{
+    Task AddAsync(long userId, RoomConnection connection, CancellationToken ct);
+    Task RemoveAsync(long userId, RoomConnection connection, CancellationToken ct);
+    Task SendToUserAsync(long userId, string json, CancellationToken ct);
+    Task SendToUsersAsync(IEnumerable<long> userIds, string json, CancellationToken ct);
+    Task SendToUserExceptAsync(long userId, string clientId, string json, CancellationToken ct);
+    bool IsConnected(long userId);
+}
+
+public sealed class WebSocketUserConnectionManager : IUserConnectionManager
+{
+    private readonly ConcurrentDictionary<long, ConcurrentDictionary<RoomConnection, byte>> _users = new();
+
+    public Task AddAsync(long userId, RoomConnection connection, CancellationToken ct)
+    {
+        var connections = _users.GetOrAdd(userId, _ => new ConcurrentDictionary<RoomConnection, byte>());
+        connections[connection] = 0;
+        return Task.CompletedTask;
+    }
+
+    public Task RemoveAsync(long userId, RoomConnection connection, CancellationToken ct)
+    {
+        if (_users.TryGetValue(userId, out var connections))
+        {
+            connections.TryRemove(connection, out _);
+            if (connections.IsEmpty)
+                ((ICollection<KeyValuePair<long, ConcurrentDictionary<RoomConnection, byte>>>)_users)
+                    .Remove(new KeyValuePair<long, ConcurrentDictionary<RoomConnection, byte>>(userId, connections));
+        }
+
+        return Task.CompletedTask;
+    }
+
+    public async Task SendToUserAsync(long userId, string json, CancellationToken ct)
+    {
+        if (!_users.TryGetValue(userId, out var connections))
+            return;
+
+        foreach (var connection in connections.Keys.ToArray())
+        {
+            try
+            {
+                await connection.SendAsync(json, ct);
+            }
+            catch (WebSocketException)
+            {
+                await RemoveAsync(userId, connection, CancellationToken.None);
+            }
+            catch (ObjectDisposedException)
+            {
+                await RemoveAsync(userId, connection, CancellationToken.None);
+            }
+        }
+    }
+
+    public async Task SendToUsersAsync(IEnumerable<long> userIds, string json, CancellationToken ct)
+    {
+        foreach (var userId in userIds.Distinct())
+            await SendToUserAsync(userId, json, ct);
+    }
+
+    public async Task SendToUserExceptAsync(long userId, string clientId, string json, CancellationToken ct)
+    {
+        if (!_users.TryGetValue(userId, out var connections))
+            return;
+
+        foreach (var connection in connections.Keys.Where(connection => connection.ClientId != clientId).ToArray())
+        {
+            try
+            {
+                await connection.SendAsync(json, ct);
+            }
+            catch (WebSocketException)
+            {
+                await RemoveAsync(userId, connection, CancellationToken.None);
+            }
+            catch (ObjectDisposedException)
+            {
+                await RemoveAsync(userId, connection, CancellationToken.None);
+            }
+        }
+    }
+
+    public bool IsConnected(long userId) =>
+        _users.TryGetValue(userId, out var connections) && !connections.IsEmpty;
+}

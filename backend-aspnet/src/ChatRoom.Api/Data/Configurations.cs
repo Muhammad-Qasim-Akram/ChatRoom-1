@@ -99,6 +99,8 @@ public class MessageConfiguration : IEntityTypeConfiguration<Message>
         b.Property(m => m.SenderId).HasColumnName("sender_id");
         b.Property(m => m.Content).HasColumnName("content");   // Django TextField -> unbounded text
         b.Property(m => m.Timestamp).HasColumnName("timestamp");
+        b.Property(m => m.MessageType).HasColumnName("message_type").HasMaxLength(20).HasDefaultValue("text");
+        b.Property(m => m.CallId).HasColumnName("call_id");
 
         b.HasOne(m => m.Room)
             .WithMany(r => r.Messages)
@@ -109,6 +111,79 @@ public class MessageConfiguration : IEntityTypeConfiguration<Message>
             .WithMany(u => u.Messages)
             .HasForeignKey(m => m.SenderId)
             .OnDelete(DeleteBehavior.Cascade);
+
+        b.HasOne(m => m.Call)
+            .WithMany()
+            .HasForeignKey(m => m.CallId)
+            .OnDelete(DeleteBehavior.Restrict);
+    }
+}
+
+public class CallConfiguration : IEntityTypeConfiguration<Call>
+{
+    public void Configure(EntityTypeBuilder<Call> b)
+    {
+        b.ToTable("calls");
+        b.HasKey(c => c.Id);
+        b.Property(c => c.Id).HasColumnName("id").ValueGeneratedNever();
+        b.Property(c => c.RoomId).HasColumnName("room_id");
+        b.Property(c => c.Status).HasColumnName("status").HasMaxLength(20);
+        b.Property(c => c.Type).HasColumnName("type").HasMaxLength(10);
+        b.Property(c => c.StartedBy).HasColumnName("started_by");
+        b.Property(c => c.StartedAt).HasColumnName("started_at");
+        b.Property(c => c.AnsweredAt).HasColumnName("answered_at");
+        b.Property(c => c.EndedAt).HasColumnName("ended_at");
+        b.Property(c => c.EndReason).HasColumnName("end_reason").HasMaxLength(40);
+        b.Property(c => c.WarningSentAt).HasColumnName("warning_sent_at");
+
+        b.HasOne(c => c.Room).WithMany().HasForeignKey(c => c.RoomId).OnDelete(DeleteBehavior.Cascade);
+        b.HasOne(c => c.Starter).WithMany().HasForeignKey(c => c.StartedBy).OnDelete(DeleteBehavior.Restrict);
+        b.HasIndex(c => new { c.RoomId, c.StartedAt });
+        b.HasIndex(c => c.Status);
+        b.HasIndex(c => c.RoomId)
+            .IsUnique()
+            .HasFilter("status IN ('ringing', 'active')")
+            .HasDatabaseName("IX_calls_room_active");
+    }
+}
+
+public class CallParticipantConfiguration : IEntityTypeConfiguration<CallParticipant>
+{
+    public void Configure(EntityTypeBuilder<CallParticipant> b)
+    {
+        b.ToTable("call_participants");
+        b.HasKey(p => new { p.CallId, p.UserId });
+        b.Property(p => p.CallId).HasColumnName("call_id");
+        b.Property(p => p.UserId).HasColumnName("user_id");
+        b.Property(p => p.Status).HasColumnName("status").HasMaxLength(20);
+        b.Property(p => p.InvitedAt).HasColumnName("invited_at");
+        b.Property(p => p.AnsweredAt).HasColumnName("answered_at");
+        b.Property(p => p.ConnectedAt).HasColumnName("connected_at");
+        b.Property(p => p.DisconnectedAt).HasColumnName("disconnected_at");
+        b.Property(p => p.ConnectedSeconds).HasColumnName("connected_seconds");
+        b.Property(p => p.RemovedAt).HasColumnName("removed_at");
+        b.Property(p => p.RemovedBy).HasColumnName("removed_by");
+
+        b.HasOne(p => p.Call).WithMany(c => c.Participants).HasForeignKey(p => p.CallId).OnDelete(DeleteBehavior.Cascade);
+        b.HasOne(p => p.User).WithMany().HasForeignKey(p => p.UserId).OnDelete(DeleteBehavior.Cascade);
+        b.HasIndex(p => p.UserId)
+            .IsUnique()
+            .HasFilter("status IN ('ringing', 'joined')")
+            .HasDatabaseName("IX_call_participants_user_active");
+        b.HasIndex(p => new { p.CallId, p.Status });
+    }
+}
+
+public class CallUsageConfiguration : IEntityTypeConfiguration<CallUsage>
+{
+    public void Configure(EntityTypeBuilder<CallUsage> b)
+    {
+        b.ToTable("call_usage");
+        b.HasKey(u => new { u.UserId, u.MonthUtc });
+        b.Property(u => u.UserId).HasColumnName("user_id");
+        b.Property(u => u.MonthUtc).HasColumnName("month_utc").HasColumnType("date");
+        b.Property(u => u.ParticipantMinutes).HasColumnName("participant_minutes").HasPrecision(18, 3);
+        b.HasOne(u => u.User).WithMany().HasForeignKey(u => u.UserId).OnDelete(DeleteBehavior.Cascade);
     }
 }
 

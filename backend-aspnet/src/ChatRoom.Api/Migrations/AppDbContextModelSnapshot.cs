@@ -22,6 +22,145 @@ namespace ChatRoom.Api.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("ChatRoom.Api.Data.Entities.Call", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<DateTime?>("AnsweredAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("answered_at");
+
+                    b.Property<string>("EndReason")
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasColumnName("end_reason");
+
+                    b.Property<DateTime?>("EndedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("ended_at");
+
+                    b.Property<long>("RoomId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("room_id");
+
+                    b.Property<DateTime>("StartedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("started_at");
+
+                    b.Property<long>("StartedBy")
+                        .HasColumnType("bigint")
+                        .HasColumnName("started_by");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("status");
+
+                    b.Property<string>("Type")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)")
+                        .HasColumnName("type");
+
+                    b.Property<DateTime?>("WarningSentAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("warning_sent_at");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("RoomId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_calls_room_active")
+                        .HasFilter("status IN ('ringing', 'active')");
+
+                    b.HasIndex("StartedBy");
+
+                    b.HasIndex("Status");
+
+                    b.HasIndex("RoomId", "StartedAt");
+
+                    b.ToTable("calls", (string)null);
+                });
+
+            modelBuilder.Entity("ChatRoom.Api.Data.Entities.CallParticipant", b =>
+                {
+                    b.Property<Guid>("CallId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("call_id");
+
+                    b.Property<long>("UserId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("user_id");
+
+                    b.Property<DateTime?>("AnsweredAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("answered_at");
+
+                    b.Property<DateTime?>("ConnectedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("connected_at");
+
+                    b.Property<long>("ConnectedSeconds")
+                        .HasColumnType("bigint")
+                        .HasColumnName("connected_seconds");
+
+                    b.Property<DateTime?>("DisconnectedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("disconnected_at");
+
+                    b.Property<DateTime>("InvitedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("invited_at");
+
+                    b.Property<DateTime?>("RemovedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("removed_at");
+
+                    b.Property<long?>("RemovedBy")
+                        .HasColumnType("bigint")
+                        .HasColumnName("removed_by");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("status");
+
+                    b.HasKey("CallId", "UserId");
+
+                    b.HasIndex("UserId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_call_participants_user_active")
+                        .HasFilter("status IN ('ringing', 'joined')");
+
+                    b.HasIndex("CallId", "Status");
+
+                    b.ToTable("call_participants", (string)null);
+                });
+
+            modelBuilder.Entity("ChatRoom.Api.Data.Entities.CallUsage", b =>
+                {
+                    b.Property<long>("UserId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("user_id");
+
+                    b.Property<DateOnly>("MonthUtc")
+                        .HasColumnType("date")
+                        .HasColumnName("month_utc");
+
+                    b.Property<decimal>("ParticipantMinutes")
+                        .HasPrecision(18, 3)
+                        .HasColumnType("numeric(18,3)")
+                        .HasColumnName("participant_minutes");
+
+                    b.HasKey("UserId", "MonthUtc");
+
+                    b.ToTable("call_usage", (string)null);
+                });
+
             modelBuilder.Entity("ChatRoom.Api.Data.Entities.FileUpload", b =>
                 {
                     b.Property<long>("Id")
@@ -106,10 +245,22 @@ namespace ChatRoom.Api.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
 
+                    b.Property<Guid?>("CallId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("call_id");
+
                     b.Property<string>("Content")
                         .IsRequired()
                         .HasColumnType("text")
                         .HasColumnName("content");
+
+                    b.Property<string>("MessageType")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasDefaultValue("text")
+                        .HasColumnName("message_type");
 
                     b.Property<long>("RoomId")
                         .HasColumnType("bigint")
@@ -124,6 +275,8 @@ namespace ChatRoom.Api.Migrations
                         .HasColumnName("timestamp");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("CallId");
 
                     b.HasIndex("RoomId");
 
@@ -571,6 +724,55 @@ namespace ChatRoom.Api.Migrations
                     b.ToTable("chat_room_members", (string)null);
                 });
 
+            modelBuilder.Entity("ChatRoom.Api.Data.Entities.Call", b =>
+                {
+                    b.HasOne("ChatRoom.Api.Data.Entities.Room", "Room")
+                        .WithMany()
+                        .HasForeignKey("RoomId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("ChatRoom.Api.Data.Entities.User", "Starter")
+                        .WithMany()
+                        .HasForeignKey("StartedBy")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Room");
+
+                    b.Navigation("Starter");
+                });
+
+            modelBuilder.Entity("ChatRoom.Api.Data.Entities.CallParticipant", b =>
+                {
+                    b.HasOne("ChatRoom.Api.Data.Entities.Call", "Call")
+                        .WithMany("Participants")
+                        .HasForeignKey("CallId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("ChatRoom.Api.Data.Entities.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Call");
+
+                    b.Navigation("User");
+                });
+
+            modelBuilder.Entity("ChatRoom.Api.Data.Entities.CallUsage", b =>
+                {
+                    b.HasOne("ChatRoom.Api.Data.Entities.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("User");
+                });
+
             modelBuilder.Entity("ChatRoom.Api.Data.Entities.FileUpload", b =>
                 {
                     b.HasOne("ChatRoom.Api.Data.Entities.Room", "Room")
@@ -592,6 +794,11 @@ namespace ChatRoom.Api.Migrations
 
             modelBuilder.Entity("ChatRoom.Api.Data.Entities.Message", b =>
                 {
+                    b.HasOne("ChatRoom.Api.Data.Entities.Call", "Call")
+                        .WithMany()
+                        .HasForeignKey("CallId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("ChatRoom.Api.Data.Entities.Room", "Room")
                         .WithMany("Messages")
                         .HasForeignKey("RoomId")
@@ -603,6 +810,8 @@ namespace ChatRoom.Api.Migrations
                         .HasForeignKey("SenderId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+
+                    b.Navigation("Call");
 
                     b.Navigation("Room");
 
@@ -715,6 +924,11 @@ namespace ChatRoom.Api.Migrations
                         .HasForeignKey("RoomsId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("ChatRoom.Api.Data.Entities.Call", b =>
+                {
+                    b.Navigation("Participants");
                 });
 
             modelBuilder.Entity("ChatRoom.Api.Data.Entities.Message", b =>

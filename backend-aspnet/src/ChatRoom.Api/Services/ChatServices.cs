@@ -528,6 +528,8 @@ internal static class MessageQueries
                 SenderUsername = m.Sender.Username,
                 Content = m.Content,
                 Timestamp = m.Timestamp,
+                MessageType = m.MessageType,
+                CallId = m.CallId,
                 Reactions = m.Reactions
                     .OrderBy(r => r.CreatedAt)
                     .Select(r => new MessageReactionDto

@@ -2,6 +2,7 @@ import React from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AppShell } from './components/layout/NavigationSidebar';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { UserRealtimeProvider } from './context/UserRealtimeContext';
 import ForgotPasswordPage from './pages/ForgotPasswordPage';
 import LoginPage from './pages/LoginPage';
 import RegisterPage from './pages/RegisterPage';
@@ -47,7 +48,9 @@ export default function App() {
   return (
     <AuthProvider>
       <BrowserRouter>
-        <AppRoutes />
+        <UserRealtimeProvider>
+          <AppRoutes />
+        </UserRealtimeProvider>
       </BrowserRouter>
     </AuthProvider>
   );

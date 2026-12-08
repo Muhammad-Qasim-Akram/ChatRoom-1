@@ -26,6 +26,8 @@ export interface MessageDto {
   sender_username: string;
   content: string;
   timestamp: string; // REST: ISO-8601
+  message_type: "text" | "call_log";
+  call_id: string | null;
   reactions: MessageReactionDto[];
   attachments: AttachmentDto[];
 }

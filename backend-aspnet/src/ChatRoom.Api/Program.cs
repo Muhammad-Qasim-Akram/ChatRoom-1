@@ -74,9 +74,15 @@ builder.Services.AddScoped<IMessagesService, MessagesService>();
 builder.Services.AddScoped<IReactionsService, ReactionsService>();
 builder.Services.AddScoped<INotificationsService, NotificationsService>();
 builder.Services.AddScoped<IProfileService, ProfileService>();
+builder.Services.Configure<CallsOptions>(builder.Configuration.GetSection("Calls"));
+builder.Services.Configure<LiveKitOptions>(builder.Configuration.GetSection("LiveKit"));
+builder.Services.AddSingleton<ICallProvider, LiveKitCallProvider>();
+builder.Services.AddSingleton<ICallInviteRateLimiter, InMemoryCallInviteRateLimiter>();
+builder.Services.AddScoped<ICallsService, CallsService>();
 
 // Realtime: swappable connection manager (raw WebSocket now, SignalR later) + per-request service.
 builder.Services.AddSingleton<IRoomConnectionManager, WebSocketRoomConnectionManager>();
+builder.Services.AddSingleton<IUserConnectionManager, WebSocketUserConnectionManager>();
 builder.Services.AddScoped<IRealtimeService, RealtimeService>();
 
 // File storage (S3-compatible: R2 / S3 / MinIO). Secrets come from user-secrets / env.
@@ -104,6 +110,7 @@ builder.Services.AddScoped<ChatRoom.Api.Files.IThumbnailService, ChatRoom.Api.Fi
 builder.Services.AddHostedService<ChatRoom.Api.BackgroundServices.UploadCleanupService>();
 // Background: verify claimed hashes after upload (dedup integrity).
 builder.Services.AddHostedService<ChatRoom.Api.BackgroundServices.FileVerificationService>();
+builder.Services.AddHostedService<ChatRoom.Api.BackgroundServices.CallReconcilerService>();
 
 // The API origin is separate from the object-store CORS policy used by presigned URLs.
 var corsOrigins = builder.Configuration.GetSection("Cors:Origins").Get<string[]>() ?? Array.Empty<string>();

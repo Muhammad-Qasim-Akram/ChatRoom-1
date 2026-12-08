@@ -16,6 +16,7 @@ import type {
   ServerFrame,
   UploadRow,
 } from '../../types';
+import { assertNever } from '../../types';
 import { MessageList } from './MessageList';
 import { MessageComposer } from './MessageComposer';
 import { ConversationHeader } from './ConversationHeader';
@@ -132,49 +133,62 @@ export function ConversationView({ slug }: ConversationViewProps) {
     ws.onmessage = (event) => {
       const data = JSON.parse(event.data) as ServerFrame;
 
-      if (data.type === 'message') {
-        const clientMessageId = data.client_message_id;
-        if (clientMessageId) delete sentAttachmentsRef.current[clientMessageId];
-        setSendError('');
-        setMessages((prev) => [...prev, {
-          id: data.message_id,
-          content: data.message,
-          sender_username: data.username,
-          timestamp: data.timestamp,
-          reactions: [],
-          attachments: data.attachments || [],
-        }]);
-      } else if (data.type === 'reaction') {
-        setMessages((prev) => prev.map((msg) => {
-          if (msg.id !== data.message_id) return msg;
-          const reactions = msg.reactions || [];
-          if (data.action === 'added') {
-            const exists = reactions.find((r) => r.username === data.username && r.emoji === data.emoji);
-            if (exists) return msg;
-            return { ...msg, reactions: [...reactions, { emoji: data.emoji, username: data.username }] };
-          } else {
-            return { ...msg, reactions: reactions.filter((r) => !(r.username === data.username && r.emoji === data.emoji)) };
-          }
-        }));
-      } else if (data.type === 'message_deleted') {
-        setMessages((prev) => prev.filter((m) => m.id !== data.message_id));
-      } else if (data.type === 'attachment_removed') {
-        setMessages((prev) => prev.map((m) => ({
-          ...m,
-          attachments: (m.attachments || []).filter((a) => a.id !== data.attachment_id),
-        })));
-      } else if (data.type === 'message_error') {
-        const clientMessageId = data.client_message_id;
-        if (clientMessageId) {
-          const failedAttachments = sentAttachmentsRef.current[clientMessageId];
-          if (failedAttachments) {
-            setPendingAttachments((prev) => [...failedAttachments, ...prev]);
-            delete sentAttachmentsRef.current[clientMessageId];
-          }
+      switch (data.type) {
+        case 'message': {
+          const clientMessageId = data.client_message_id;
+          if (clientMessageId) delete sentAttachmentsRef.current[clientMessageId];
+          setSendError('');
+          setMessages((prev) => [...prev, {
+            id: data.message_id,
+            content: data.message,
+            sender_username: data.username,
+            timestamp: data.timestamp,
+            reactions: [],
+            attachments: data.attachments || [],
+          }]);
+          break;
         }
-        setSendError(data.code === 'too_many_attachments'
-          ? 'Too many files in one message.'
-          : 'One or more attached files are no longer available. Please attach them again.');
+        case 'reaction':
+          setMessages((prev) => prev.map((msg) => {
+            if (msg.id !== data.message_id) return msg;
+            const reactions = msg.reactions || [];
+            if (data.action === 'added') {
+              const exists = reactions.find((r) => r.username === data.username && r.emoji === data.emoji);
+              if (exists) return msg;
+              return { ...msg, reactions: [...reactions, { emoji: data.emoji, username: data.username }] };
+            } else {
+              return { ...msg, reactions: reactions.filter((r) => !(r.username === data.username && r.emoji === data.emoji)) };
+            }
+          }));
+          break;
+        case 'message_deleted':
+          setMessages((prev) => prev.filter((m) => m.id !== data.message_id));
+          break;
+        case 'attachment_removed':
+          setMessages((prev) => prev.map((m) => ({
+            ...m,
+            attachments: (m.attachments || []).filter((a) => a.id !== data.attachment_id),
+          })));
+          break;
+        case 'message_error': {
+          const clientMessageId = data.client_message_id;
+          if (clientMessageId) {
+            const failedAttachments = sentAttachmentsRef.current[clientMessageId];
+            if (failedAttachments) {
+              setPendingAttachments((prev) => [...failedAttachments, ...prev]);
+              delete sentAttachmentsRef.current[clientMessageId];
+            }
+          }
+          setSendError(data.code === 'too_many_attachments'
+            ? 'Too many files in one message.'
+            : 'One or more attached files are no longer available. Please attach them again.');
+          break;
+        }
+        case 'user_join':
+        case 'user_leave':
+          break;
+        default:
+          assertNever(data);
       }
     };
 

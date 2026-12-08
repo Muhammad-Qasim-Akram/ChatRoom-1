@@ -21,8 +21,13 @@ public sealed class RoomConnection
 {
     private readonly SemaphoreSlim _sendLock = new(1, 1);
     public WebSocket Socket { get; }
+    public string ClientId { get; }
 
-    public RoomConnection(WebSocket socket) => Socket = socket;
+    public RoomConnection(WebSocket socket, string? clientId = null)
+    {
+        Socket = socket;
+        ClientId = string.IsNullOrWhiteSpace(clientId) ? Guid.NewGuid().ToString("N") : clientId;
+    }
 
     public async Task SendAsync(string json, CancellationToken ct)
     {

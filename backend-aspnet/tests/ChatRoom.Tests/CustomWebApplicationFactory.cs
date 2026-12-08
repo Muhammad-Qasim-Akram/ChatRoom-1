@@ -20,9 +20,11 @@ public class CustomWebApplicationFactory : WebApplicationFactory<Program>
 {
     private readonly DbConnection _connection;
     private readonly FakeFileStorage _storage = new();
+    private readonly FakeCallProvider _callProvider = new();
 
     // Test access to the fake storage (e.g. to push uploaded part bytes).
     public FakeFileStorage Storage => _storage;
+    public FakeCallProvider CallProvider => _callProvider;
 
     public CustomWebApplicationFactory()
     {
@@ -54,6 +56,10 @@ public class CustomWebApplicationFactory : WebApplicationFactory<Program>
             var storage = services.Where(d => d.ServiceType == typeof(IFileStorage)).ToList();
             foreach (var d in storage) services.Remove(d);
             services.AddSingleton<IFileStorage>(_storage);
+
+            var callProvider = services.Where(d => d.ServiceType == typeof(ChatRoom.Api.Services.ICallProvider)).ToList();
+            foreach (var descriptor in callProvider) services.Remove(descriptor);
+            services.AddSingleton<ChatRoom.Api.Services.ICallProvider>(_callProvider);
         });
     }
 
