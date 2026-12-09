@@ -443,6 +443,16 @@ export function ConversationView({ slug }: ConversationViewProps) {
 
   const currentUsername = user?.username;
 
+  const handleRoomDeleted = () => {
+    // Navigate back to rooms list when room is deleted
+    navigate('/rooms');
+  };
+
+  const handleRoomLeft = () => {
+    // Navigate back to rooms list when user leaves room
+    navigate('/rooms');
+  };
+
   return (
     <div className="conversation-view">
       <ConversationHeader
@@ -450,6 +460,9 @@ export function ConversationView({ slug }: ConversationViewProps) {
         connected={connected}
         statusText={statusText}
         onBack={() => navigate('/rooms')}
+        currentUserId={user?.id ?? 0}
+        onRoomDeleted={handleRoomDeleted}
+        onRoomLeft={handleRoomLeft}
       />
 
       <div

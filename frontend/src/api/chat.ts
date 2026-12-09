@@ -16,8 +16,20 @@ export const addMembers = (slug: string, members: string[] | null) => {
   return api.post<RoomDto>(`/chat/rooms/${slug}/members/`, { members });
 };
 
+export const removeMember = (slug: string, username: string) => {
+  return api.delete(`/chat/rooms/${slug}/members/${encodeURIComponent(username)}`);
+};
+
+export const leaveRoom = (slug: string) => {
+  return api.post(`/chat/rooms/${slug}/leave/`);
+};
+
+export const deleteRoom = (slug: string) => {
+  return api.delete(`/chat/rooms/${slug}/`);
+};
+
 export const searchUsers = (q: string) => {
-  return api.get<UserSearchResultDto[]>('/chat/users/search', { params: { q } });
+  return api.get<UserSearchResultDto[]>('/chat/rooms/search-users', { params: { q } });
 };
 
 export const getRoom = (slug: string) => {

@@ -162,6 +162,14 @@ public class RoomsService : IRoomsService
             take: 50, beforeId: null, ct);
 
         var dto = await GetDtoByIdAsync(userId, room.Id, ct);
+        
+        // Get members for the room
+        var members = await _db.Rooms.AsNoTracking()
+            .Where(r => r.Id == room.Id)
+            .SelectMany(r => r.Members)
+            .Select(u => new UserSearchResultDto { Id = u.Id, Username = u.Username })
+            .ToListAsync(ct);
+
         return new RoomDetailDto
         {
             Id = dto.Id,
@@ -172,6 +180,7 @@ public class RoomsService : IRoomsService
             MessageCount = dto.MessageCount,
             MembersCount = dto.MembersCount,
             RecentMessages = recent,
+            Members = members,
         };
     }
 

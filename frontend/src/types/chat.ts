@@ -17,6 +17,7 @@ export interface RoomDto {
 
 export interface RoomDetailDto extends RoomDto {
   recent_messages: MessageDto[]; // last 50, ascending
+  members: UserSearchResultDto[]; // room members
 }
 
 export interface MessageDto {

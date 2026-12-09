@@ -19,6 +19,7 @@ public class RoomDto
 public class RoomDetailDto : RoomDto
 {
     public List<MessageDto> RecentMessages { get; set; } = new(); // "recent_messages" (last 50, ascending)
+    public List<UserSearchResultDto> Members { get; set; } = new(); // "members"
 }
 
 public class MessageDto

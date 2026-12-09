@@ -3,6 +3,7 @@ import { ArrowLeft, Users, MessageSquare, Phone, Video, X, Loader2 } from 'lucid
 import { useAuth } from '../../context/AuthContext';
 import { useUserRealtime } from '../../context/UserRealtimeContext';
 import { startCall, getCallToken, answerCall, endCall, declineCall } from '../../api/calls';
+import { RoomMemberManagement } from './RoomMemberManagement';
 import type { RoomDetailDto, UserCallRinging } from '../../types';
 import './ConversationHeader.css';
 
@@ -11,10 +12,14 @@ interface ConversationHeaderProps {
   connected: boolean;
   statusText: string;
   onBack: () => void;
+  currentUserId: number;
+  onRoomDeleted: () => void;
+  onRoomLeft: () => void;
 }
 
-export function ConversationHeader({ room, connected, statusText, onBack }: ConversationHeaderProps) {
+export function ConversationHeader({ room, connected, statusText, onBack, currentUserId, onRoomDeleted, onRoomLeft }: ConversationHeaderProps) {
   const isDirect = room?.type === 'direct';
+  const isPrivateOrPublic = room?.type === 'private' || room?.type === 'public';
   const AvatarIcon = isDirect ? Users : MessageSquare;
   const { user: _user, accessToken } = useAuth();
   const { connected: userConnected, clientId, frames } = useUserRealtime();
@@ -198,6 +203,15 @@ export function ConversationHeader({ room, connected, statusText, onBack }: Conv
             <X size={18} /> End
           </button>
         </div>
+      )}
+
+      {isPrivateOrPublic && room && (
+        <RoomMemberManagement
+          room={room}
+          currentUserId={currentUserId}
+          onRoomDeleted={onRoomDeleted}
+          onRoomLeft={onRoomLeft}
+        />
       )}
 
       {error && <div className="call-error">{error}</div>}
