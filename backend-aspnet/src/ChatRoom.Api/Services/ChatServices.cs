@@ -15,6 +15,9 @@ public interface IRoomsService
     Task<RoomDetailDto?> GetBySlugAsync(long userId, string slug, CancellationToken ct);
     Task<string?> JoinAsync(long userId, string slug, CancellationToken ct); // null => room not found / not accessible
     Task<RoomDto> AddMembersAsync(long userId, string slug, List<string> usernames, CancellationToken ct);
+    Task<RoomDto?> RemoveMemberAsync(long userId, string slug, string username, CancellationToken ct);
+    Task<bool> LeaveAsync(long userId, string slug, CancellationToken ct);
+    Task<bool> DeleteAsync(long userId, string slug, CancellationToken ct);
     Task<List<UserSearchResultDto>> SearchUsersAsync(long userId, string query, CancellationToken ct);
 }
 
@@ -195,46 +198,139 @@ public class RoomsService : IRoomsService
         return $"joined {room.Name}";
     }
 
-    public async Task<RoomDto> AddMembersAsync(long userId, string slug, List<string> usernames, CancellationToken ct)
-    {
-        var room = await _db.Rooms.Include(r => r.Members).FirstOrDefaultAsync(r => r.Slug == slug, ct)
-            ?? throw new ApiErrorException(StatusCodes.Status404NotFound, "room not found");
-
-        // Direct rooms are fixed at exactly 2 members.
-        if (room.RoomType == RoomTypes.Direct)
-            throw new ApiErrorException(StatusCodes.Status400BadRequest, "cannot add members to a direct room");
-
-        // Only the creator may add members.
-        if (room.CreatedBy != userId)
-            throw new ApiErrorException(StatusCodes.Status403Forbidden, "only the creator can add members");
-
-        var names = (usernames ?? new List<string>())
-            .Where(n => !string.IsNullOrWhiteSpace(n)).Select(n => n.Trim())
-            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        var toAdd = await _db.Users.Where(u => names.Contains(u.Username)).ToListAsync(ct);
-
-        foreach (var u in toAdd)
+        public async Task<RoomDto> AddMembersAsync(long userId, string slug, List<string> usernames, CancellationToken ct)
         {
-            if (!room.Members.Any(m => m.Id == u.Id))
-                room.Members.Add(u);
+            var room = await _db.Rooms.Include(r => r.Members).FirstOrDefaultAsync(r => r.Slug == slug, ct)
+                ?? throw new ApiErrorException(StatusCodes.Status404NotFound, "room not found");
+
+            // Direct rooms are fixed at exactly 2 members.
+            if (room.RoomType == RoomTypes.Direct)
+                throw new ApiErrorException(StatusCodes.Status400BadRequest, "cannot add members to a direct room");
+
+            // Only the creator may add members.
+            if (room.CreatedBy != userId)
+                throw new ApiErrorException(StatusCodes.Status403Forbidden, "only the creator can add members");
+
+            var names = (usernames ?? new List<string>())
+                .Where(n => !string.IsNullOrWhiteSpace(n)).Select(n => n.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            var toAdd = await _db.Users.Where(u => names.Contains(u.Username)).ToListAsync(ct);
+
+            foreach (var u in toAdd)
+            {
+                if (!room.Members.Any(m => m.Id == u.Id))
+                    room.Members.Add(u);
+            }
+            await _db.SaveChangesAsync(ct);
+
+            // Create notification for each added user
+            foreach (var u in toAdd)
+            {
+                _db.Notifications.Add(new Notification
+                {
+                    RecipientId = u.Id,
+                    SenderId = userId,
+                    NotifType = Notification.TypeMessage,
+                    Preview = $"You were added to {room.Name}",
+                    RoomId = room.Id,
+                    CreatedAt = DateTime.UtcNow,
+                });
+            }
+            await _db.SaveChangesAsync(ct);
+
+            return await GetDtoByIdAsync(userId, room.Id, ct);
         }
-        await _db.SaveChangesAsync(ct);
-        return await GetDtoByIdAsync(userId, room.Id, ct);
-    }
 
-    public async Task<List<UserSearchResultDto>> SearchUsersAsync(long userId, string query, CancellationToken ct)
-    {
-        var q = query?.Trim() ?? "";
-        if (q.Length < 2) return new List<UserSearchResultDto>(); // minimum 2 chars
+        public async Task<RoomDto?> RemoveMemberAsync(long userId, string slug, string username, CancellationToken ct)
+        {
+            var room = await _db.Rooms.Include(r => r.Members).FirstOrDefaultAsync(r => r.Slug == slug, ct);
+            if (room is null) return null;
 
-        // Username prefix search, exclude the caller, max 10, only id + username.
-        return await _db.Users.AsNoTracking()
-            .Where(u => u.Id != userId && u.Username.StartsWith(q))
-            .OrderBy(u => u.Username)
-            .Take(10)
-            .Select(u => new UserSearchResultDto { Id = u.Id, Username = u.Username })
-            .ToListAsync(ct);
-    }
+            // Only the creator may remove members.
+            if (room.CreatedBy != userId)
+                throw new ApiErrorException(StatusCodes.Status403Forbidden, "only the creator can remove members");
+
+            // Cannot remove self (use leave instead)
+            var currentUser = await _db.Users.FirstOrDefaultAsync(u => u.Id == userId, ct);
+            if (currentUser is not null && string.Equals(currentUser.Username, username, StringComparison.OrdinalIgnoreCase))
+                throw new ApiErrorException(StatusCodes.Status400BadRequest, "use leave room to remove yourself");
+
+            // Direct rooms: cannot remove the other person
+            if (room.RoomType == RoomTypes.Direct)
+                throw new ApiErrorException(StatusCodes.Status400BadRequest, "cannot remove members from a direct room");
+
+            var userToRemove = await _db.Users.FirstOrDefaultAsync(u => u.Username == username, ct);
+            if (userToRemove is null)
+                throw new ApiErrorException(StatusCodes.Status404NotFound, "user not found");
+
+            if (!room.Members.Any(m => m.Id == userToRemove.Id))
+                throw new ApiErrorException(StatusCodes.Status404NotFound, "user is not a member of this room");
+
+            room.Members.Remove(userToRemove);
+            await _db.SaveChangesAsync(ct);
+
+            return await GetDtoByIdAsync(userId, room.Id, ct);
+        }
+
+        public async Task<bool> LeaveAsync(long userId, string slug, CancellationToken ct)
+        {
+            var room = await _db.Rooms.Include(r => r.Members).FirstOrDefaultAsync(r => r.Slug == slug, ct);
+            if (room is null) return false;
+
+            var user = await _db.Users.FirstOrDefaultAsync(u => u.Id == userId, ct);
+            if (user is null) return false;
+
+            // Direct rooms: leaving deletes the room
+            if (room.RoomType == RoomTypes.Direct)
+            {
+                _db.Rooms.Remove(room);
+                await _db.SaveChangesAsync(ct);
+                return true;
+            }
+
+            if (!room.Members.Any(m => m.Id == userId))
+                return false;
+
+            room.Members.Remove(user);
+            await _db.SaveChangesAsync(ct);
+
+            // If creator leaves and room has no members, delete it
+            if (room.CreatedBy == userId && room.Members.Count == 0)
+            {
+                _db.Rooms.Remove(room);
+                await _db.SaveChangesAsync(ct);
+            }
+
+            return true;
+        }
+
+        public async Task<bool> DeleteAsync(long userId, string slug, CancellationToken ct)
+        {
+            var room = await _db.Rooms.Include(r => r.Members).FirstOrDefaultAsync(r => r.Slug == slug, ct);
+            if (room is null) return false;
+
+            // Only the creator may delete the room.
+            if (room.CreatedBy != userId)
+                throw new ApiErrorException(StatusCodes.Status403Forbidden, "only the creator can delete the room");
+
+            _db.Rooms.Remove(room);
+            await _db.SaveChangesAsync(ct);
+            return true;
+        }
+
+        public async Task<List<UserSearchResultDto>> SearchUsersAsync(long userId, string query, CancellationToken ct)
+        {
+            var q = query?.Trim() ?? "";
+            if (q.Length < 2) return new List<UserSearchResultDto>(); // minimum 2 chars
+
+            // Search by username prefix OR email prefix, exclude the caller, max 10, only id + username.
+            return await _db.Users.AsNoTracking()
+                .Where(u => u.Id != userId && (u.Username.StartsWith(q) || u.Email.StartsWith(q)))
+                .OrderBy(u => u.Username)
+                .Take(10)
+                .Select(u => new UserSearchResultDto { Id = u.Id, Username = u.Username })
+                .ToListAsync(ct);
+        }
 
     // Single-room projection (per-viewer name for direct + counts).
     private async Task<RoomDto> GetDtoByIdAsync(long userId, long roomId, CancellationToken ct)
