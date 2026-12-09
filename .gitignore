@@ -59,4 +59,5 @@ bin/
 obj/
 *.user
 .dotnet/
-BenchMarkDotNet.Artifacts/
+BenchMarkDotNet.Artifacts/backups/
+backups/
