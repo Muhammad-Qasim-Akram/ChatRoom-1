@@ -56,4 +56,9 @@ public class FilesController : ControllerBase
     [HttpGet("{id:long}/thumbnail")]
     public async Task<ActionResult<DownloadResponse>> Thumbnail(long id, CancellationToken ct)
         => Ok(await _files.ThumbnailAsync(UserId(User), id, ct));
+
+    // Avatar download - any authenticated user can access if file is an avatar
+    [HttpGet("avatars/{fileId:long}")]
+    public async Task<ActionResult<DownloadResponse>> DownloadAvatar(long fileId, CancellationToken ct)
+        => Ok(await _files.DownloadAvatarAsync(UserId(User), fileId, ct));
 }

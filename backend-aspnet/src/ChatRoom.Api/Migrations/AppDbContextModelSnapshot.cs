@@ -749,6 +749,10 @@ namespace ChatRoom.Api.Migrations
                         .HasColumnType("character varying(150)")
                         .HasColumnName("username");
 
+                    b.Property<DateTime?>("UsernameChangedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("username_changed_at");
+
                     b.HasKey("Id");
 
                     b.HasIndex("NormalizedEmail")

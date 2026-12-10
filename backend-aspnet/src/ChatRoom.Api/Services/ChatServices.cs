@@ -6,6 +6,116 @@ using Microsoft.EntityFrameworkCore;
 
 namespace ChatRoom.Api.Services;
 
+// ============================ PRIVACY POLICY ============================
+
+public interface IPrivacyPolicy
+{
+    // Returns true if viewer can see target in search results
+    Task<bool> CanFindInSearchAsync(long viewerId, long targetId, string query, CancellationToken ct);
+    // Returns true if viewer can add target to a group
+    Task<bool> CanAddToGroupAsync(long viewerId, long targetId, CancellationToken ct);
+    // Returns true if direct room creation is allowed (message approval)
+    Task<bool> CanCreateDirectRoomAsync(long viewerId, long targetId, CancellationToken ct);
+    // Returns true if viewer can see target's online status
+    Task<bool> CanSeeOnlineAsync(long viewerId, long targetId, CancellationToken ct);
+    // Returns true if viewer is a contact of target (share a direct room)
+    Task<bool> AreContactsAsync(long userId1, long userId2, CancellationToken ct);
+}
+
+public class PrivacyPolicy : IPrivacyPolicy
+{
+    private readonly AppDbContext _db;
+    public PrivacyPolicy(AppDbContext db) => _db = db;
+
+    public async Task<bool> AreContactsAsync(long userId1, long userId2, CancellationToken ct)
+    {
+        // Two users are contacts if they share a direct room
+        return await _db.Rooms.AsNoTracking()
+            .Where(r => r.RoomType == RoomTypes.Direct &&
+                        r.Members.Any(m => m.Id == userId1) &&
+                        r.Members.Any(m => m.Id == userId2))
+            .AnyAsync(ct);
+    }
+
+    public async Task<bool> CanFindInSearchAsync(long viewerId, long targetId, string query, CancellationToken ct)
+    {
+        if (viewerId == targetId) return false; // exclude self
+
+        var target = await _db.Users.AsNoTracking()
+            .Include(u => u.Settings)
+            .FirstOrDefaultAsync(u => u.Id == targetId, ct);
+        if (target is null) return false;
+
+        var settings = target.Settings;
+        var discoverable = settings?.Discoverable ?? true;
+
+        // Exact username match always works (case-insensitive)
+        if (string.Equals(target.Username, query, StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        // If not discoverable, only exact username match works (handled above)
+        if (!discoverable) return false;
+
+        // Email: only exact match, case-insensitive, for discoverable users
+        if (string.Equals(target.Email, query, StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        // Prefix search on username only
+        return target.Username.StartsWith(query, StringComparison.OrdinalIgnoreCase);
+    }
+
+    public async Task<bool> CanAddToGroupAsync(long viewerId, long targetId, CancellationToken ct)
+    {
+        if (viewerId == targetId) return false;
+
+        var target = await _db.Users.AsNoTracking()
+            .Include(u => u.Settings)
+            .FirstOrDefaultAsync(u => u.Id == targetId, ct);
+        if (target is null) return false;
+
+        var settings = target.Settings;
+        var addToGroups = settings?.AddToGroups ?? "contacts";
+
+        return addToGroups switch
+        {
+            "everyone" => true,
+            "contacts" => await AreContactsAsync(viewerId, targetId, ct),
+            "nobody" => false,
+            _ => false
+        };
+    }
+
+    public async Task<bool> CanCreateDirectRoomAsync(long viewerId, long targetId, CancellationToken ct)
+    {
+        if (viewerId == targetId) return false;
+
+        var target = await _db.Users.AsNoTracking()
+            .Include(u => u.Settings)
+            .FirstOrDefaultAsync(u => u.Id == targetId, ct);
+        if (target is null) return false;
+
+        var settings = target.Settings;
+        var requireApproval = settings?.RequireMessageApproval ?? false;
+
+        if (!requireApproval) return true;
+
+        // If approval required, only contacts can create direct room
+        return await AreContactsAsync(viewerId, targetId, ct);
+    }
+
+    public async Task<bool> CanSeeOnlineAsync(long viewerId, long targetId, CancellationToken ct)
+    {
+        if (viewerId == targetId) return true;
+
+        var target = await _db.Users.AsNoTracking()
+            .Include(u => u.Settings)
+            .FirstOrDefaultAsync(u => u.Id == targetId, ct);
+        if (target is null) return false;
+
+        return target.Settings?.ShowOnline ?? true;
+    }
+}
+
 // ============================ ROOMS ============================
 
 public interface IRoomsService
@@ -26,11 +136,13 @@ public class RoomsService : IRoomsService
     private readonly AppDbContext _db;
     private readonly IRoomAccessService _access;
     private readonly IUserConnectionManager _userConnections;
-    public RoomsService(AppDbContext db, IRoomAccessService access, IUserConnectionManager userConnections)
+    private readonly IPrivacyPolicy _privacy;
+    public RoomsService(AppDbContext db, IRoomAccessService access, IUserConnectionManager userConnections, IPrivacyPolicy privacy)
     {
         _db = db;
         _access = access;
         _userConnections = userConnections;
+        _privacy = privacy;
     }
 
     public async Task<List<RoomDto>> ListAsync(long userId, CancellationToken ct)
@@ -74,7 +186,31 @@ public class RoomsService : IRoomsService
 
         // Exactly ONE other user => direct room (always private, exactly 2 members, one per pair).
         if (others.Count == 1)
+        {
+            // Enforce message approval for direct rooms
+            var canCreate = await _privacy.CanCreateDirectRoomAsync(userId, others[0].Id, ct);
+            if (!canCreate)
+                throw new ApiErrorException(StatusCodes.Status403Forbidden, "request_required");
             return await CreateDirectAsync(userId, creator, others[0], ct);
+        }
+
+        // Otherwise a normal room; enforce "add to groups" for each member
+        var added = new List<User>();
+        var skipped = 0;
+        foreach (var u in others)
+        {
+            if (await _privacy.CanAddToGroupAsync(userId, u.Id, ct))
+                added.Add(u);
+            else
+                skipped++;
+        }
+
+        // If no members could be added and no name provided, fail
+        if (added.Count == 0 && string.IsNullOrWhiteSpace(req.Name))
+            throw new ValidationException(new Dictionary<string, string[]>
+            {
+                ["name"] = new[] { "This field is required." }
+            });
 
         // Otherwise a normal room; the user picks public or private (missing => public).
         var type = string.Equals(req.Type, RoomTypes.Private, StringComparison.OrdinalIgnoreCase)
@@ -82,6 +218,12 @@ public class RoomsService : IRoomsService
             : RoomTypes.Public;
 
         var name = req.Name?.Trim() ?? "";
+        if (name.Length == 0 && added.Count > 0)
+        {
+            // Generate a name from added members if not provided
+            name = "Group " + string.Join(", ", added.Take(3).Select(u => u.Username));
+        }
+
         if (name.Length == 0)
             throw new ValidationException(new Dictionary<string, string[]>
             {
@@ -103,10 +245,12 @@ public class RoomsService : IRoomsService
             CreatedBy = userId,
         };
         room.Members.Add(creator);
-        foreach (var u in others) room.Members.Add(u);
+        foreach (var u in added) room.Members.Add(u);
 
         _db.Rooms.Add(room);
         await _db.SaveChangesAsync(ct);
+        
+        // Return neutral response - could add metadata about skipped users if needed
         return await GetDtoByIdAsync(userId, room.Id, ct);
     }
 
@@ -169,7 +313,7 @@ public class RoomsService : IRoomsService
         var members = await _db.Rooms.AsNoTracking()
             .Where(r => r.Id == room.Id)
             .SelectMany(r => r.Members)
-            .Select(u => new UserSearchResultDto { Id = u.Id, Username = u.Username, Email = u.Email })
+            .Select(u => new UserSearchResultDto { Id = u.Id, Username = u.Username, DisplayName = string.IsNullOrEmpty(u.DisplayName) ? u.Username : u.DisplayName, AvatarUrl = "" })
             .ToListAsync(ct);
 
         return new RoomDetailDto
@@ -226,12 +370,20 @@ public class RoomsService : IRoomsService
             var names = (usernames ?? new List<string>())
                 .Where(n => !string.IsNullOrWhiteSpace(n)).Select(n => n.Trim())
                 .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-            var toAdd = await _db.Users.Where(u => names.Contains(u.Username)).ToListAsync(ct);
+            var candidates = await _db.Users.Where(u => names.Contains(u.Username)).ToListAsync(ct);
 
-            foreach (var u in toAdd)
+            var added = new List<User>();
+            foreach (var u in candidates)
             {
-                if (!room.Members.Any(m => m.Id == u.Id))
-                    room.Members.Add(u);
+                if (await _privacy.CanAddToGroupAsync(userId, u.Id, ct))
+                {
+                    if (!room.Members.Any(m => m.Id == u.Id))
+                    {
+                        room.Members.Add(u);
+                        added.Add(u);
+                    }
+                }
+                // Silently skip users who don't allow being added to groups
             }
             await _db.SaveChangesAsync(ct);
 
@@ -239,7 +391,7 @@ public class RoomsService : IRoomsService
             var creator = await _db.Users.FirstOrDefaultAsync(u => u.Id == userId, ct);
             var creatorName = creator?.Username ?? "Someone";
             
-            foreach (var u in toAdd)
+            foreach (var u in added)
             {
                 var notification = new Notification
                 {
@@ -255,7 +407,7 @@ public class RoomsService : IRoomsService
             await _db.SaveChangesAsync(ct);
 
             // Broadcast notifications in real-time to added users
-            foreach (var u in toAdd)
+            foreach (var u in added)
             {
                 var notification = await _db.Notifications
                     .Where(n => n.RecipientId == u.Id && n.SenderId == userId && n.RoomId == room.Id)
@@ -369,13 +521,53 @@ public class RoomsService : IRoomsService
             var q = query?.Trim() ?? "";
             if (q.Length < 2) return new List<UserSearchResultDto>(); // minimum 2 chars
 
-            // Search by username prefix OR email prefix, exclude the caller, max 10, only id + username.
-            return await _db.Users.AsNoTracking()
-                .Where(u => u.Id != userId && (u.Username.StartsWith(q) || u.Email.StartsWith(q)))
+            // Get candidates (username prefix match, exclude self, max 20 to filter)
+            var candidates = await _db.Users.AsNoTracking()
+                .Include(u => u.Settings)
+                .Include(u => u.Profile)
+                .Where(u => u.Id != userId && u.Username.StartsWith(q))
                 .OrderBy(u => u.Username)
-                .Take(10)
-                .Select(u => new UserSearchResultDto { Id = u.Id, Username = u.Username, Email = u.Email })
+                .Take(20)
                 .ToListAsync(ct);
+
+            // Filter by privacy policy
+            var results = new List<UserSearchResultDto>();
+            foreach (var u in candidates)
+            {
+                if (await _privacy.CanFindInSearchAsync(userId, u.Id, q, ct))
+                {
+                    results.Add(new UserSearchResultDto
+                    {
+                        Id = u.Id,
+                        Username = u.Username,
+                        DisplayName = string.IsNullOrEmpty(u.DisplayName) ? u.Username : u.DisplayName,
+                        AvatarUrl = u.Profile?.AvatarUrl ?? "",
+                    });
+                    if (results.Count >= 10) break;
+                }
+            }
+
+            // Also check for exact email match (only for discoverable users)
+            if (results.Count < 10 && q.Contains("@"))
+            {
+                var exactEmailUser = await _db.Users.AsNoTracking()
+                    .Include(u => u.Settings)
+                    .Include(u => u.Profile)
+                    .FirstOrDefaultAsync(u => u.Id != userId && u.Email.Equals(q, StringComparison.OrdinalIgnoreCase), ct);
+
+                if (exactEmailUser is not null && await _privacy.CanFindInSearchAsync(userId, exactEmailUser.Id, q, ct))
+                {
+                    results.Add(new UserSearchResultDto
+                    {
+                        Id = exactEmailUser.Id,
+                        Username = exactEmailUser.Username,
+                        DisplayName = string.IsNullOrEmpty(exactEmailUser.DisplayName) ? exactEmailUser.Username : exactEmailUser.DisplayName,
+                        AvatarUrl = exactEmailUser.Profile?.AvatarUrl ?? "",
+                    });
+                }
+            }
+
+            return results;
         }
 
     // Single-room projection (per-viewer name for direct + counts).
@@ -602,50 +794,327 @@ public class NotificationsService : INotificationsService
 
 public interface IProfileService
 {
-    Task<UserProfileDto?> GetAsync(string username, CancellationToken ct);
-    Task<UserProfileDto?> UpdateAsync(string username, long userId, UpdateProfileRequest req, CancellationToken ct);
+    Task<UserProfileDto?> GetAsync(string username, long? viewerId, CancellationToken ct);
+    Task<UserProfileDto?> GetMeAsync(long userId, CancellationToken ct);
+    Task<UserProfileDto?> UpdateMeAsync(long userId, UpdateProfileRequest req, CancellationToken ct);
+    Task<bool> DeleteAvatarAsync(long userId, CancellationToken ct);
 }
 
 public class ProfileService : IProfileService
 {
     private readonly AppDbContext _db;
-    public ProfileService(AppDbContext db) => _db = db;
+    private readonly IFileService _files;
+    public ProfileService(AppDbContext db, IFileService files)
+    {
+        _db = db;
+        _files = files;
+    }
 
-    public async Task<UserProfileDto?> GetAsync(string username, CancellationToken ct)
+    public async Task<UserProfileDto?> GetAsync(string username, long? viewerId, CancellationToken ct)
     {
         var p = await _db.UserProfiles.AsNoTracking()
             .Include(p => p.User)
             .FirstOrDefaultAsync(p => p.User.Username == username, ct);
-        return p is null ? null : Map(p);
+        return p is null ? null : Map(p, viewerId);
     }
 
-    public async Task<UserProfileDto?> UpdateAsync(string username, long userId, UpdateProfileRequest req, CancellationToken ct)
+    public async Task<UserProfileDto?> GetMeAsync(long userId, CancellationToken ct)
+    {
+        var p = await _db.UserProfiles.AsNoTracking()
+            .Include(p => p.User)
+            .FirstOrDefaultAsync(p => p.UserId == userId, ct);
+        return p is null ? null : Map(p, userId);
+    }
+
+    public async Task<UserProfileDto?> UpdateMeAsync(long userId, UpdateProfileRequest req, CancellationToken ct)
     {
         var p = await _db.UserProfiles
             .Include(p => p.User)
-            .FirstOrDefaultAsync(p => p.User.Username == username, ct);
+            .FirstOrDefaultAsync(p => p.UserId == userId, ct);
         if (p is null) return null;
 
-        if (p.UserId != userId)
-            throw new ApiErrorException(StatusCodes.Status403Forbidden, "not your profile");
+        var user = p.User;
 
-        if (req.Bio is not null) p.Bio = req.Bio;
-        if (req.AvatarUrl is not null) p.AvatarUrl = req.AvatarUrl;
+        // Validate and update display_name
+        if (req.DisplayName is not null)
+        {
+            var displayName = req.DisplayName.Trim();
+            if (displayName.Length == 0 || displayName.Length > 40)
+                throw new ValidationException(new Dictionary<string, string[]>
+                {
+                    ["display_name"] = new[] { "display_name must be 1-40 characters" }
+                });
+            // Check for control characters
+            if (displayName.Any(char.IsControl))
+                throw new ValidationException(new Dictionary<string, string[]>
+                {
+                    ["display_name"] = new[] { "display_name cannot contain control characters" }
+                });
+            user.DisplayName = displayName;
+        }
+
+        // Validate and update username
+        if (req.Username is not null)
+        {
+            var username = req.Username.Trim().ToLowerInvariant();
+            if (username.Length < 3 || username.Length > 24)
+                throw new ValidationException(new Dictionary<string, string[]>
+                {
+                    ["username"] = new[] { "username must be 3-24 characters" }
+                });
+            if (!username.All(c => char.IsLetterOrDigit(c) || c == '_'))
+                throw new ValidationException(new Dictionary<string, string[]>
+                {
+                    ["username"] = new[] { "username can only contain letters, numbers, and underscore" }
+                });
+
+            // Check uniqueness (case-insensitive)
+            var normalized = username;
+            if (await _db.Users.AnyAsync(u => u.NormalizedUsername == normalized && u.Id != userId, ct))
+                throw new ApiErrorException(StatusCodes.Status409Conflict, "username_taken");
+
+            // Check 30-day limit
+            if (user.UsernameChangedAt is not null)
+            {
+                var daysSinceChange = (DateTime.UtcNow - user.UsernameChangedAt.Value).TotalDays;
+                if (daysSinceChange < 30)
+                {
+                    var daysRemaining = (int)Math.Ceiling(30 - daysSinceChange);
+                    throw new ValidationException(new Dictionary<string, string[]>
+                    {
+                        ["username"] = new[] { $"username can only be changed once every 30 days. Try again in {daysRemaining} day(s)." }
+                    });
+                }
+            }
+
+            user.Username = username;
+            user.NormalizedUsername = normalized;
+            user.UsernameChangedAt = DateTime.UtcNow;
+        }
+
+        if (req.Bio is not null)
+        {
+            var bio = req.Bio.Trim();
+            if (bio.Length > 90)
+                throw new ValidationException(new Dictionary<string, string[]>
+                {
+                    ["bio"] = new[] { "bio must be at most 90 characters" }
+                });
+            p.Bio = bio;
+        }
+
+        // Handle avatar file ID
+        if (req.AvatarFileId is not null)
+        {
+            var fileId = req.AvatarFileId.Value;
+            var file = await _db.StoredFiles.FirstOrDefaultAsync(f => f.Id == fileId, ct);
+            if (file is null)
+                throw new ValidationException(new Dictionary<string, string[]>
+                {
+                    ["avatar_file_id"] = new[] { "file not found" }
+                });
+
+            // Verify ownership
+            var upload = await _db.FileUploads.FirstOrDefaultAsync(u => u.FileId == fileId && u.UserId == userId, ct);
+            if (upload is null)
+                throw new ValidationException(new Dictionary<string, string[]>
+                {
+                    ["avatar_file_id"] = new[] { "file does not belong to you" }
+                });
+
+            // Verify it's an image
+            if (!file.DetectedMime.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
+                throw new ValidationException(new Dictionary<string, string[]>
+                {
+                    ["avatar_file_id"] = new[] { "file must be an image" }
+                });
+
+            // Verify size < 5MB
+            if (file.Size > 5 * 1024 * 1024)
+                throw new ValidationException(new Dictionary<string, string[]>
+                {
+                    ["avatar_file_id"] = new[] { "file must be under 5 MB" }
+                });
+
+            // Decrement ref count of old avatar
+            if (user.AvatarFileId is not null)
+            {
+                var oldFile = await _db.StoredFiles.FirstOrDefaultAsync(f => f.Id == user.AvatarFileId, ct);
+                if (oldFile is not null)
+                {
+                    oldFile.RefCount = Math.Max(0, oldFile.RefCount - 1);
+                    if (oldFile.RefCount == 0 && oldFile.ZeroSince is null)
+                        oldFile.ZeroSince = DateTime.UtcNow;
+                }
+            }
+
+            // Increment ref count of new avatar
+            file.RefCount++;
+            file.ZeroSince = null;
+            user.AvatarFileId = fileId;
+        }
+
+        // Handle legacy avatar_url (store in UserProfile)
+        if (req.AvatarUrl is not null)
+        {
+            p.AvatarUrl = req.AvatarUrl;
+        }
+
         p.LastSeen = DateTime.UtcNow;
+        user.LastSeenAt = DateTime.UtcNow;
 
         await _db.SaveChangesAsync(ct);
-        return Map(p);
+
+        // Refresh with updated avatar URL
+        var updated = await _db.UserProfiles.AsNoTracking()
+            .Include(p => p.User)
+            .FirstOrDefaultAsync(p => p.UserId == userId, ct);
+        return updated is null ? null : Map(updated, userId);
     }
 
-    private static UserProfileDto Map(UserProfile p) => new()
+    public async Task<bool> DeleteAvatarAsync(long userId, CancellationToken ct)
     {
-        Username = p.User.Username,
-        Email = p.User.Email,
-        Bio = p.Bio,
-        AvatarUrl = p.AvatarUrl,
-        IsOnline = p.IsOnline,
-        LastSeen = p.LastSeen,
-    };
+        var user = await _db.Users.FirstOrDefaultAsync(u => u.Id == userId, ct);
+        if (user is null || user.AvatarFileId is null) return false;
+
+        var fileId = user.AvatarFileId.Value;
+        var file = await _db.StoredFiles.FirstOrDefaultAsync(f => f.Id == fileId, ct);
+        if (file is not null)
+        {
+            file.RefCount = Math.Max(0, file.RefCount - 1);
+            if (file.RefCount == 0 && file.ZeroSince is null)
+                file.ZeroSince = DateTime.UtcNow;
+        }
+
+        user.AvatarFileId = null;
+        await _db.SaveChangesAsync(ct);
+        return true;
+    }
+
+    private static UserProfileDto Map(UserProfile p, long? viewerId)
+    {
+        var user = p.User;
+        var isSelf = viewerId == user.Id;
+        var settings = user.Settings;
+        var showOnline = settings?.ShowOnline ?? true;
+
+        // Build avatar URL from file ID
+        string avatarUrl = p.AvatarUrl;
+        if (user.AvatarFileId is not null)
+        {
+            // We'll generate a download URL for the avatar file
+            // For now, keep the existing AvatarUrl as fallback
+        }
+
+        return new UserProfileDto
+        {
+            Username = user.Username,
+            Email = isSelf ? user.Email : "",  // Never return email for other users
+            DisplayName = string.IsNullOrEmpty(user.DisplayName) ? user.Username : user.DisplayName,
+            Bio = p.Bio,
+            AvatarUrl = avatarUrl,
+            IsOnline = showOnline ? p.IsOnline : false,  // Omit if show_online is false
+            LastSeen = showOnline ? p.LastSeen : default, // Omit if show_online is false
+        };
+    }
+}
+
+// ============================ SETTINGS ============================
+
+public interface ISettingsService
+{
+    Task<UserSettingsDto> GetAsync(long userId, CancellationToken ct);
+    Task<UserSettingsDto> UpdateAsync(long userId, UpdateSettingsRequest req, CancellationToken ct);
+}
+
+public class SettingsService : ISettingsService
+{
+    private readonly AppDbContext _db;
+    public SettingsService(AppDbContext db) => _db = db;
+
+    public async Task<UserSettingsDto> GetAsync(long userId, CancellationToken ct)
+    {
+        var settings = await _db.UserSettings.AsNoTracking()
+            .FirstOrDefaultAsync(s => s.UserId == userId, ct);
+
+        if (settings is null)
+        {
+            // Return defaults
+            return new UserSettingsDto
+            {
+                Discoverable = true,
+                AddToGroups = "contacts",
+                RequireMessageApproval = true,
+                ShowOnline = true,
+                ReadReceipts = true,
+                NotifySounds = true,
+                NotifyDesktop = false,
+                NotifyMentionsOnly = false,
+                Theme = "system",
+                UpdatedAt = DateTime.UtcNow,
+            };
+        }
+
+        return new UserSettingsDto
+        {
+            Discoverable = settings.Discoverable,
+            AddToGroups = settings.AddToGroups,
+            RequireMessageApproval = settings.RequireMessageApproval,
+            ShowOnline = settings.ShowOnline,
+            ReadReceipts = settings.ReadReceipts,
+            NotifySounds = settings.NotifySounds,
+            NotifyDesktop = settings.NotifyDesktop,
+            NotifyMentionsOnly = settings.NotifyMentionsOnly,
+            Theme = settings.Theme,
+            UpdatedAt = settings.UpdatedAt,
+        };
+    }
+
+    public async Task<UserSettingsDto> UpdateAsync(long userId, UpdateSettingsRequest req, CancellationToken ct)
+    {
+        var settings = await _db.UserSettings.FirstOrDefaultAsync(s => s.UserId == userId, ct);
+        if (settings is null)
+        {
+            settings = new UserSettings { UserId = userId };
+            _db.UserSettings.Add(settings);
+        }
+
+        // Validate enum values
+        if (req.AddToGroups is not null)
+        {
+            var valid = new[] { "everyone", "contacts", "nobody" };
+            if (!valid.Contains(req.AddToGroups, StringComparer.OrdinalIgnoreCase))
+                throw new ValidationException(new Dictionary<string, string[]>
+                {
+                    ["add_to_groups"] = new[] { "invalid value" }
+                });
+            settings.AddToGroups = req.AddToGroups;
+        }
+
+        if (req.Theme is not null)
+        {
+            var valid = new[] { "system", "light", "dark" };
+            if (!valid.Contains(req.Theme, StringComparer.OrdinalIgnoreCase))
+                throw new ValidationException(new Dictionary<string, string[]>
+                {
+                    ["theme"] = new[] { "invalid value" }
+                });
+            settings.Theme = req.Theme;
+        }
+
+        if (req.Discoverable is not null) settings.Discoverable = req.Discoverable.Value;
+        if (req.RequireMessageApproval is not null) settings.RequireMessageApproval = req.RequireMessageApproval.Value;
+        if (req.ShowOnline is not null) settings.ShowOnline = req.ShowOnline.Value;
+        if (req.ReadReceipts is not null) settings.ReadReceipts = req.ReadReceipts.Value;
+        if (req.NotifySounds is not null) settings.NotifySounds = req.NotifySounds.Value;
+        if (req.NotifyDesktop is not null) settings.NotifyDesktop = req.NotifyDesktop.Value;
+        if (req.NotifyMentionsOnly is not null) settings.NotifyMentionsOnly = req.NotifyMentionsOnly.Value;
+
+        settings.UpdatedAt = DateTime.UtcNow;
+        await _db.SaveChangesAsync(ct);
+
+        return await GetAsync(userId, ct);
+    }
 }
 
 // Shared projection that reproduces Django's message-history logic:

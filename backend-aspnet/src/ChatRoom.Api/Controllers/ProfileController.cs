@@ -16,10 +16,35 @@ public class ProfileController : ControllerBase
 
     static long UserId(ClaimsPrincipal u) => long.Parse(u.FindFirstValue(ClaimTypes.NameIdentifier)!);
 
+    // New endpoint: get current user's profile
+    [HttpGet("me")]
+    public async Task<ActionResult<UserProfileDto>> GetMe(CancellationToken ct)
+    {
+        var dto = await _profile.GetMeAsync(UserId(User), ct);
+        return dto is null ? NotFound(new { detail = "Not found." }) : Ok(dto);
+    }
+
+    // New endpoint: update current user's profile
+    [HttpPatch("me")]
+    public async Task<ActionResult<UserProfileDto>> UpdateMe([FromBody] UpdateProfileRequest req, CancellationToken ct)
+    {
+        var dto = await _profile.UpdateMeAsync(UserId(User), req, ct);
+        return dto is null ? NotFound(new { detail = "Not found." }) : Ok(dto);
+    }
+
+    // New endpoint: delete avatar
+    [HttpDelete("me/avatar")]
+    public async Task<IActionResult> DeleteAvatar(CancellationToken ct)
+    {
+        var deleted = await _profile.DeleteAvatarAsync(UserId(User), ct);
+        return deleted ? NoContent() : NotFound(new { detail = "No avatar to delete." });
+    }
+
+    // Legacy endpoints (kept for backward compatibility)
     [HttpGet("{username}")]
     public async Task<ActionResult<UserProfileDto>> Get(string username, CancellationToken ct)
     {
-        var dto = await _profile.GetAsync(username, ct);
+        var dto = await _profile.GetAsync(username, UserId(User), ct);
         return dto is null ? NotFound(new { detail = "Not found." }) : Ok(dto);
     }
 
@@ -33,7 +58,13 @@ public class ProfileController : ControllerBase
 
     private async Task<ActionResult<UserProfileDto>> Update(string username, UpdateProfileRequest req, CancellationToken ct)
     {
-        var dto = await _profile.UpdateAsync(username, UserId(User), req, ct);
+        // Only allow updating own profile
+        var me = UserId(User);
+        var myProfile = await _profile.GetMeAsync(me, ct);
+        if (myProfile is null || !string.Equals(myProfile.Username, username, StringComparison.OrdinalIgnoreCase))
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "not your profile" });
+        
+        var dto = await _profile.UpdateMeAsync(me, req, ct);
         return dto is null ? NotFound(new { detail = "Not found." }) : Ok(dto);
     }
 }

@@ -31,6 +31,9 @@ namespace ChatRoom.Api.Migrations
                 type: "timestamp with time zone",
                 nullable: true);
 
+            // Backfill display_name from username for existing rows
+            migrationBuilder.Sql("UPDATE auth_user SET display_name = username WHERE display_name = ''");
+
             migrationBuilder.CreateTable(
                 name: "user_settings",
                 columns: table => new

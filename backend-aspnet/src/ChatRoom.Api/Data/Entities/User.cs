@@ -23,6 +23,7 @@ namespace ChatRoom.Api.Data.Entities;
      public string DisplayName { get; set; } = "";  // "display_name"
      public long? AvatarFileId { get; set; }        // "avatar_file_id" FK to stored_files
      public DateTime? LastSeenAt { get; set; }      // "last_seen_at"
+      public DateTime? UsernameChangedAt { get; set; } // "username_changed_at"
  
      // Navigation properties mirror Django's related_name values.
      public UserProfile? Profile { get; set; }                                       // related_name='profile'

@@ -20,6 +20,7 @@ public interface IFileService
     Task AbortAsync(long userId, long uploadId, CancellationToken ct);
     Task<DownloadResponse> DownloadAsync(long userId, long attachmentId, CancellationToken ct);
     Task<DownloadResponse> ThumbnailAsync(long userId, long attachmentId, CancellationToken ct);
+    Task<DownloadResponse> DownloadAvatarAsync(long userId, long fileId, CancellationToken ct);
     Task PossessionAsync(long userId, long uploadId, PossessionRequest req, CancellationToken ct);
 }
 
@@ -346,6 +347,28 @@ public class FilesService : IFileService
             throw new ApiErrorException(StatusCodes.Status404NotFound, "thumbnail not found");
 
         var dl = await _storage.PresignInlineAsync(thumb.StorageKey, thumb.DetectedMime, ct);
+        return new DownloadResponse { Url = dl.Url, ExpiresIn = dl.ExpiresInSeconds };
+    }
+
+    // Download avatar file - accessible by any authenticated user (avatar exception)
+    public async Task<DownloadResponse> DownloadAvatarAsync(long userId, long fileId, CancellationToken ct)
+    {
+        // Verify the file exists and is an image
+        var file = await _db.StoredFiles.FirstOrDefaultAsync(f => f.Id == fileId, ct)
+            ?? throw new ApiErrorException(StatusCodes.Status404NotFound, "file not found");
+
+        if (file.Status == StoredFileStatus.Rejected)
+            throw new ApiErrorException(StatusCodes.Status404NotFound, "file not found");
+
+        if (!file.DetectedMime.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
+            throw new ApiErrorException(StatusCodes.Status404NotFound, "file not found");
+
+        // Verify this file is actually used as someone's avatar (prevent abuse)
+        var isAvatar = await _db.Users.AnyAsync(u => u.AvatarFileId == fileId, ct);
+        if (!isAvatar)
+            throw new ApiErrorException(StatusCodes.Status404NotFound, "file not found");
+
+        var dl = await _storage.PresignInlineAsync(file.StorageKey, file.DetectedMime, ct);
         return new DownloadResponse { Url = dl.Url, ExpiresIn = dl.ExpiresInSeconds };
     }
 

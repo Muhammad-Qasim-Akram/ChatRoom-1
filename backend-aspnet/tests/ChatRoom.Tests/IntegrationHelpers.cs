@@ -27,6 +27,13 @@ public static class IntegrationHelpers
         var profile = await client.GetFromJsonAsync<JsonElement>("/api/auth/profile/");
         var userId = profile.GetProperty("id").GetInt64();
 
+        // Update settings for test users to be more permissive (allow adding to groups, no message approval required)
+        await client.PutAsJsonAsync("/api/chat/settings", new
+        {
+            add_to_groups = "everyone",
+            require_message_approval = false,
+        });
+
         return (token, userId, username);
     }
 

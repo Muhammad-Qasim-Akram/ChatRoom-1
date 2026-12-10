@@ -62,10 +62,26 @@ public class UserProfileDto
 {
     public string Username { get; set; } = "";
     public string Email { get; set; } = "";
+    public string DisplayName { get; set; } = "";   // "display_name"
     public string Bio { get; set; } = "";
-    public string AvatarUrl { get; set; } = "";   // "avatar_url"
-    public bool IsOnline { get; set; }            // "is_online"
-    public DateTime LastSeen { get; set; }        // "last_seen"
+    public string AvatarUrl { get; set; } = "";     // "avatar_url"
+    public bool IsOnline { get; set; }              // "is_online"
+    public DateTime LastSeen { get; set; }          // "last_seen"
+}
+
+// Settings DTOs
+public class UserSettingsDto
+{
+    public bool Discoverable { get; set; }
+    public string AddToGroups { get; set; } = "contacts";
+    public bool RequireMessageApproval { get; set; }
+    public bool ShowOnline { get; set; }
+    public bool ReadReceipts { get; set; }
+    public bool NotifySounds { get; set; }
+    public bool NotifyDesktop { get; set; }
+    public bool NotifyMentionsOnly { get; set; }
+    public string Theme { get; set; } = "system";
+    public DateTime UpdatedAt { get; set; }
 }
 
 // ---- request DTOs ----
@@ -91,7 +107,9 @@ public class UserSearchResultDto
 {
     public long Id { get; set; }
     public string Username { get; set; } = "";
-    public string Email { get; set; } = "";
+    public string DisplayName { get; set; } = "";
+    public string AvatarUrl { get; set; } = "";
+    // Email is never returned in search results
 }
 
 public class ReactRequest
@@ -102,6 +120,22 @@ public class ReactRequest
 
 public class UpdateProfileRequest
 {
+    public string? DisplayName { get; set; }      // "display_name"
+    public string? Username { get; set; }
     public string? Bio { get; set; }
-    public string? AvatarUrl { get; set; }        // "avatar_url"
+    public long? AvatarFileId { get; set; }       // "avatar_file_id"
+    public string? AvatarUrl { get; set; }        // "avatar_url" (legacy)
+}
+
+public class UpdateSettingsRequest
+{
+    public bool? Discoverable { get; set; }
+    public string? AddToGroups { get; set; }
+    public bool? RequireMessageApproval { get; set; }
+    public bool? ShowOnline { get; set; }
+    public bool? ReadReceipts { get; set; }
+    public bool? NotifySounds { get; set; }
+    public bool? NotifyDesktop { get; set; }
+    public bool? NotifyMentionsOnly { get; set; }
+    public string? Theme { get; set; }
 }

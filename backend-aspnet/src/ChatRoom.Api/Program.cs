@@ -189,6 +189,8 @@ builder.Services.AddScoped<IMessagesService, MessagesService>();
 builder.Services.AddScoped<IReactionsService, ReactionsService>();
 builder.Services.AddScoped<INotificationsService, NotificationsService>();
 builder.Services.AddScoped<IProfileService, ProfileService>();
+builder.Services.AddScoped<ISettingsService, SettingsService>();
+builder.Services.AddScoped<IPrivacyPolicy, PrivacyPolicy>();
 builder.Services.Configure<CallsOptions>(builder.Configuration.GetSection("Calls"));
 builder.Services.Configure<LiveKitOptions>(builder.Configuration.GetSection("LiveKit"));
 builder.Services.AddSingleton<ICallProvider, LiveKitCallProvider>();

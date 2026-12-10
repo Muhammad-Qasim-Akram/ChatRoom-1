@@ -115,6 +115,10 @@ public class AuthService : IAuthService
 
         // Create UserProfile
         _db.UserProfiles.Add(new UserProfile { UserId = user.Id, LastSeen = DateTime.UtcNow });
+
+        // Create UserSettings with defaults
+        _db.UserSettings.Add(new UserSettings { UserId = user.Id, UpdatedAt = DateTime.UtcNow });
+
         await _db.SaveChangesAsync(ct);
 
         // Generate verification code and send email
