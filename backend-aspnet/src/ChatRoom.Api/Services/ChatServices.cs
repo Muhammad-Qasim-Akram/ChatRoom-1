@@ -1,8 +1,11 @@
 using ChatRoom.Api.Data;
 using ChatRoom.Api.Data.Entities;
 using ChatRoom.Api.Dtos;
+using ChatRoom.Api.Files;
 using ChatRoom.Api.Realtime;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using System.Security.Cryptography;
 
 namespace ChatRoom.Api.Services;
 
@@ -804,10 +807,14 @@ public class ProfileService : IProfileService
 {
     private readonly AppDbContext _db;
     private readonly IFileService _files;
-    public ProfileService(AppDbContext db, IFileService files)
+    private readonly IThumbnailService _thumbnails;
+    private readonly IServiceScopeFactory _scopeFactory;
+    public ProfileService(AppDbContext db, IFileService files, IThumbnailService thumbnails, IServiceScopeFactory scopeFactory)
     {
         _db = db;
         _files = files;
+        _thumbnails = thumbnails;
+        _scopeFactory = scopeFactory;
     }
 
     public async Task<UserProfileDto?> GetAsync(string username, long? viewerId, CancellationToken ct)
@@ -952,6 +959,44 @@ public class ProfileService : IProfileService
             file.RefCount++;
             file.ZeroSince = null;
             user.AvatarFileId = fileId;
+
+            // Generate thumbnail for avatar (async, non-blocking)
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    var result = await _thumbnails.GenerateAsync(file.StorageKey, file.DetectedMime, CancellationToken.None);
+                    if (result is not null)
+                    {
+                        using var scope = _scopeFactory.CreateScope();
+                        var scopedDb = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                        var thumbFile = new StoredFile
+                        {
+                            Sha256 = Convert.ToHexString(SHA256.HashData(result.Bytes)).ToLowerInvariant(),
+                            Size = result.Bytes.Length,
+                            DetectedMime = "image/webp",
+                            StorageKey = result.StorageKey,
+                            Status = StoredFileStatus.Verified,
+                            RefCount = 1,
+                            ZeroSince = null,
+                            CreatedAt = DateTime.UtcNow,
+                        };
+                        scopedDb.StoredFiles.Add(thumbFile);
+                        await scopedDb.SaveChangesAsync(CancellationToken.None);
+
+                        var profile = await scopedDb.UserProfiles.FirstOrDefaultAsync(p => p.UserId == userId, CancellationToken.None);
+                        if (profile is not null)
+                        {
+                            profile.AvatarUrl = result.StorageKey;
+                            await scopedDb.SaveChangesAsync(CancellationToken.None);
+                        }
+                    }
+                }
+                catch
+                {
+                    // Thumbnail generation failed, ignore
+                }
+            });
         }
 
         // Handle legacy avatar_url (store in UserProfile)

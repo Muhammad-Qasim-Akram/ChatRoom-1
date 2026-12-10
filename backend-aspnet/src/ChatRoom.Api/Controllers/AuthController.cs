@@ -4,6 +4,7 @@ using ChatRoom.Api.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.Extensions.Options;
 
 namespace ChatRoom.Api.Controllers;
 
@@ -12,7 +13,12 @@ namespace ChatRoom.Api.Controllers;
 public class AuthController : ControllerBase
 {
     private readonly IAuthService _auth;
-    public AuthController(IAuthService auth) => _auth = auth;
+    private readonly AuthOptions _authOptions;
+    public AuthController(IAuthService auth, IOptions<AuthOptions> authOptions)
+    {
+        _auth = auth;
+        _authOptions = authOptions.Value;
+    }
 
     private string? GetClientIp() => HttpContext.Connection.RemoteIpAddress?.ToString();
     private string? GetUserAgent() => Request.Headers.UserAgent.FirstOrDefault();
@@ -22,6 +28,9 @@ public class AuthController : ControllerBase
     [EnableRateLimiting("auth_register")]
     public async Task<IActionResult> Register([FromBody] RegisterRequest request, CancellationToken ct)
     {
+        if (!_authOptions.LegacyRegistrationEnabled)
+            return StatusCode(StatusCodes.Status410Gone, new { error = "legacy_signup_disabled" });
+        
         var user = await _auth.RegisterAsync(request, GetClientIp(), GetUserAgent(), ct);
         return StatusCode(StatusCodes.Status201Created, user);
     }
@@ -68,6 +77,9 @@ public class AuthController : ControllerBase
     [EnableRateLimiting("auth_verify_email")]
     public async Task<IActionResult> VerifyEmail([FromBody] VerifyEmailRequest request, CancellationToken ct)
     {
+        if (!_authOptions.LegacyRegistrationEnabled)
+            return StatusCode(StatusCodes.Status410Gone, new { error = "legacy_signup_disabled" });
+        
         await _auth.VerifyEmailAsync(request, ct);
         return Ok(new { message = "email verified" });
     }
@@ -77,6 +89,9 @@ public class AuthController : ControllerBase
     [EnableRateLimiting("auth_resend_verification")]
     public async Task<IActionResult> ResendVerification([FromBody] ResendVerificationRequest request, CancellationToken ct)
     {
+        if (!_authOptions.LegacyRegistrationEnabled)
+            return StatusCode(StatusCodes.Status410Gone, new { error = "legacy_signup_disabled" });
+        
         await _auth.ResendVerificationAsync(request, ct);
         return Ok(new { message = "if an account with that email exists and is unverified, a new code has been sent" });
     }
@@ -116,6 +131,35 @@ public class AuthController : ControllerBase
     public async Task<ActionResult<UsernameAvailableResponse>> UsernameAvailable([FromQuery] string u, CancellationToken ct)
     {
         var result = await _auth.CheckUsernameAvailableAsync(u, ct);
+        return Ok(result);
+    }
+
+    // ===== NEW SIGNUP FLOW =====
+
+    [HttpPost("signup/start")]
+    [AllowAnonymous]
+    [EnableRateLimiting("signup_start")]
+    public async Task<ActionResult<SignupStartResponse>> SignupStart([FromBody] SignupStartRequest request, CancellationToken ct)
+    {
+        var result = await _auth.StartSignupAsync(request, GetClientIp(), ct);
+        return Ok(result);
+    }
+
+    [HttpGet("signup/validate")]
+    [AllowAnonymous]
+    [EnableRateLimiting("signup_validate")]
+    public async Task<ActionResult<SignupValidateResponse>> SignupValidate([FromQuery] string token, CancellationToken ct)
+    {
+        var result = await _auth.ValidateSignupAsync(token, ct);
+        return Ok(result);
+    }
+
+    [HttpPost("signup/complete")]
+    [AllowAnonymous]
+    [EnableRateLimiting("signup_complete")]
+    public async Task<ActionResult<TokenResponse>> SignupComplete([FromBody] SignupCompleteRequest request, CancellationToken ct)
+    {
+        var result = await _auth.CompleteSignupAsync(request, GetClientIp(), GetUserAgent(), ct);
         return Ok(result);
     }
 }

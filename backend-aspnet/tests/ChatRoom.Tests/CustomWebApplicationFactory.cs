@@ -36,6 +36,7 @@ public class CustomWebApplicationFactory : WebApplicationFactory<Program>
         Environment.SetEnvironmentVariable("Jwt__SigningKey", "test_signing_key_1234567890_abcdefghijklmnop");
         Environment.SetEnvironmentVariable("ConnectionStrings__Default", "Host=localhost;Database=test;Username=test;Password=test");
         Environment.SetEnvironmentVariable("Auth__RequireVerifiedEmail", "false");
+        Environment.SetEnvironmentVariable("Auth__LegacyRegistrationEnabled", "true");
         // Disable rate limiting for tests - high limits + 1 second windows
         Environment.SetEnvironmentVariable("Auth__Login__PermitLimit", "1000");
         Environment.SetEnvironmentVariable("Auth__Login__WindowSeconds", "1");
@@ -57,6 +58,11 @@ public class CustomWebApplicationFactory : WebApplicationFactory<Program>
         Environment.SetEnvironmentVariable("Auth__UsernameAvailable__WindowSeconds", "1");
         Environment.SetEnvironmentVariable("Auth__ChangePassword__PermitLimit", "1000");
         Environment.SetEnvironmentVariable("Auth__ChangePassword__WindowSeconds", "1");
+        // Signup options for tests
+        Environment.SetEnvironmentVariable("Signup__MaxRequestsPerEmailPerDay", "1000");
+        Environment.SetEnvironmentVariable("Signup__MaxRequestsPerIpPerDay", "1000");
+        Environment.SetEnvironmentVariable("Signup__ResendCooldownSeconds", "0");
+        Environment.SetEnvironmentVariable("Signup__LinkTtlMinutes", "1000");
 
         _connection = new SqliteConnection("DataSource=:memory:");
         _connection.Open();

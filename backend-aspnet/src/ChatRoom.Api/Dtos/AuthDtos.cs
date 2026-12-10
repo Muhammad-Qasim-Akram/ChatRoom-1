@@ -91,6 +91,40 @@ public class LogoutAllRequest
 {
 }
 
+public class SignupStartRequest
+{
+    [Required]
+    [EmailAddress]
+    public string Email { get; set; } = "";
+}
+
+public class SignupValidateResponse
+{
+    public bool Valid { get; set; }
+    public string? MaskedEmail { get; set; }
+    public DateTime? ExpiresAt { get; set; }
+    public string? Reason { get; set; }
+}
+
+public class SignupCompleteRequest
+{
+    [Required]
+    public string Token { get; set; } = "";
+
+    [Required]
+    public string Username { get; set; } = "";
+
+    [Required]
+    [MinLength(8)]
+    [MaxLength(128)]
+    public string Password { get; set; } = "";
+}
+
+public class SignupStartResponse
+{
+    public string Message { get; set; } = "";
+}
+
 public class UsernameAvailableResponse
 {
     public bool Available { get; set; }

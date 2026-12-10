@@ -4,6 +4,7 @@ public class AuthOptions
 {
     public bool RequireVerifiedEmail { get; set; } = true;
     public string FrontendBaseUrl { get; set; } = "http://localhost:3000";
+    public bool LegacyRegistrationEnabled { get; set; } = false;
 
     // Rate limits (per IP/account per time window)
     public RateLimitPolicy Login { get; set; } = new() { PermitLimit = 10, WindowSeconds = 60 };
@@ -16,6 +17,14 @@ public class AuthOptions
     public RateLimitPolicy ResetPassword { get; set; } = new() { PermitLimit = 5, WindowSeconds = 900 };
     public RateLimitPolicy UsernameAvailable { get; set; } = new() { PermitLimit = 30, WindowSeconds = 60 };
     public RateLimitPolicy ChangePassword { get; set; } = new() { PermitLimit = 5, WindowSeconds = 900 };
+}
+
+public class SignupOptions
+{
+    public int LinkTtlMinutes { get; set; } = 30;
+    public int MaxRequestsPerEmailPerDay { get; set; } = 4;
+    public int ResendCooldownSeconds { get; set; } = 30;
+    public int MaxRequestsPerIpPerDay { get; set; } = 10;
 }
 
 public class RateLimitPolicy

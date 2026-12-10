@@ -4,8 +4,10 @@ using ChatRoom.Api.Data.Entities;
 using ChatRoom.Api.Dtos;
 using ChatRoom.Api.Security;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+using Npgsql;
 using System.Security.Cryptography;
 
 namespace ChatRoom.Api.Services;
@@ -24,6 +26,11 @@ public interface IAuthService
     Task ResetPasswordAsync(ResetPasswordRequest request, CancellationToken ct);
     Task ChangePasswordAsync(long userId, ChangePasswordRequest request, CancellationToken ct);
     Task<UsernameAvailableResponse> CheckUsernameAvailableAsync(string username, CancellationToken ct);
+    
+    // New signup flow
+    Task<SignupStartResponse> StartSignupAsync(SignupStartRequest request, string? clientIp, CancellationToken ct);
+    Task<SignupValidateResponse> ValidateSignupAsync(string token, CancellationToken ct);
+    Task<TokenResponse> CompleteSignupAsync(SignupCompleteRequest request, string? clientIp, string? userAgent, CancellationToken ct);
 }
 
 public class AuthService : IAuthService
@@ -33,6 +40,7 @@ public class AuthService : IAuthService
     private readonly ITokenService _tokens;
     private readonly IEmailQueue _emailQueue;
     private readonly AuthOptions _authOptions;
+    private readonly SignupOptions _signupOptions;
     private readonly ILogger<AuthService> _logger;
 
     // Top 1000 common passwords (truncated for brevity - in production use full list)
@@ -56,6 +64,7 @@ public class AuthService : IAuthService
         ITokenService tokens,
         IEmailQueue emailQueue,
         IOptions<AuthOptions> authOptions,
+        IOptions<SignupOptions> signupOptions,
         ILogger<AuthService> logger)
     {
         _db = db;
@@ -63,6 +72,7 @@ public class AuthService : IAuthService
         _tokens = tokens;
         _emailQueue = emailQueue;
         _authOptions = authOptions.Value;
+        _signupOptions = signupOptions.Value;
         _logger = logger;
     }
 
@@ -481,6 +491,277 @@ public class AuthService : IAuthService
             HtmlBody = htmlBody,
             TextBody = textBody,
         }, ct);
+    }
+
+    // ===== NEW SIGNUP FLOW =====
+
+    public async Task<SignupStartResponse> StartSignupAsync(SignupStartRequest request, string? clientIp, CancellationToken ct)
+    {
+        var normEmail = request.Email.Trim().ToLowerInvariant();
+        var ip = clientIp ?? "unknown";
+
+        // Validate email format (already done by [EmailAddress] attribute, but double-check)
+        if (!normEmail.Contains("@") || normEmail.Length > 254)
+            throw new ValidationException(new Dictionary<string, string[]>
+            {
+                ["email"] = new[] { "invalid email format" }
+            });
+
+        // Check cooldown: last request for this email under 30 seconds ago
+        var lastRequest = await _db.SignupRequests
+            .Where(s => s.EmailNormalized == normEmail)
+            .OrderByDescending(s => s.CreatedAt)
+            .FirstOrDefaultAsync(ct);
+
+        if (lastRequest is not null)
+        {
+            var elapsed = DateTime.UtcNow - lastRequest.CreatedAt;
+            if (elapsed.TotalSeconds < _signupOptions.ResendCooldownSeconds)
+            {
+                var retryAfter = (int)Math.Ceiling(_signupOptions.ResendCooldownSeconds - elapsed.TotalSeconds);
+                throw new ApiErrorException(StatusCodes.Status429TooManyRequests, "signup_cooldown")
+                {
+                    Data = { ["retryAfter"] = retryAfter }
+                };
+            }
+        }
+
+        // Daily cap per email: 4 requests in last 24 hours
+        var dayAgo = DateTime.UtcNow.AddHours(-24);
+        var dailyCount = await _db.SignupRequests
+            .Where(s => s.EmailNormalized == normEmail && s.CreatedAt >= dayAgo)
+            .CountAsync(ct);
+
+        if (dailyCount >= _signupOptions.MaxRequestsPerEmailPerDay)
+        {
+            var oldestInWindow = await _db.SignupRequests
+                .Where(s => s.EmailNormalized == normEmail && s.CreatedAt >= dayAgo)
+                .OrderBy(s => s.CreatedAt)
+                .FirstOrDefaultAsync(ct);
+
+            int retryAfter = 60;
+            if (oldestInWindow is not null)
+            {
+                var expiresAtOldest = oldestInWindow.CreatedAt.AddHours(24);
+                retryAfter = (int)Math.Max(1, (expiresAtOldest - DateTime.UtcNow).TotalSeconds);
+            }
+
+            throw new ApiErrorException(StatusCodes.Status429TooManyRequests, "signup_limit_reached")
+            {
+                Data = { ["retryAfter"] = retryAfter }
+            };
+        }
+
+        // Per-IP safety cap: 10 requests per IP per 24 hours across all emails
+        var ipDailyCount = await _db.SignupRequests
+            .Where(s => s.Ip == ip && s.CreatedAt >= dayAgo)
+            .CountAsync(ct);
+
+        if (ipDailyCount >= _signupOptions.MaxRequestsPerIpPerDay)
+        {
+            throw new ApiErrorException(StatusCodes.Status429TooManyRequests, "signup_limit_reached")
+            {
+                Data = { ["retryAfter"] = 3600 }
+            };
+        }
+
+        // Check if account already exists
+        var existingUser = await _db.Users.FirstOrDefaultAsync(u => u.NormalizedEmail == normEmail, ct);
+
+        if (existingUser is not null)
+        {
+            // Account exists - send existing account notice email
+            var (subject, htmlBody, textBody) = EmailTemplates.ExistingAccountNotice(_authOptions.FrontendBaseUrl);
+            await _emailQueue.EnqueueAsync(new EmailQueueItem
+            {
+                ToEmail = existingUser.Email,
+                Subject = subject,
+                HtmlBody = htmlBody,
+                TextBody = textBody,
+            }, ct);
+
+            // Record the request with outcome ExistingAccountNotice (no token)
+            var requestRecord = new SignupRequest
+            {
+                EmailNormalized = normEmail,
+                TokenHash = null,
+                ExpiresAt = DateTime.UtcNow.AddMinutes(_signupOptions.LinkTtlMinutes),
+                CreatedAt = DateTime.UtcNow,
+                Ip = ip,
+                Outcome = SignupOutcome.ExistingAccountNotice,
+            };
+            _db.SignupRequests.Add(requestRecord);
+            await _db.SaveChangesAsync(ct);
+
+            return new SignupStartResponse { Message = "if an account with that email exists, a notice has been sent" };
+        }
+
+        // No account exists - invalidate any earlier unused tokens for this email
+        var existingTokens = await _db.SignupRequests
+            .Where(s => s.EmailNormalized == normEmail && s.UsedAt == null && s.TokenHash != null)
+            .ToListAsync(ct);
+        foreach (var t in existingTokens)
+            t.UsedAt = DateTime.UtcNow;
+
+        // Generate new token: 32 random bytes, URL-safe
+        var rawToken = WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(32));
+        var tokenHash = HashToken(rawToken);
+        var expiresAt = DateTime.UtcNow.AddMinutes(_signupOptions.LinkTtlMinutes);
+
+        var signupRequest = new SignupRequest
+        {
+            EmailNormalized = normEmail,
+            TokenHash = tokenHash,
+            ExpiresAt = expiresAt,
+            CreatedAt = DateTime.UtcNow,
+            Ip = ip,
+            Outcome = SignupOutcome.LinkSent,
+        };
+        _db.SignupRequests.Add(signupRequest);
+        await _db.SaveChangesAsync(ct);
+
+        // Queue signup email with link in fragment
+        var signupLink = $"{_authOptions.FrontendBaseUrl}/complete-signup#token={rawToken}";
+        var (emailSubject, emailHtmlBody, emailTextBody) = EmailTemplates.SignupLink(signupLink, _authOptions.FrontendBaseUrl, _signupOptions.LinkTtlMinutes);
+        await _emailQueue.EnqueueAsync(new EmailQueueItem
+        {
+            ToEmail = normEmail,
+            Subject = emailSubject,
+            HtmlBody = emailHtmlBody,
+            TextBody = emailTextBody,
+        }, ct);
+
+        return new SignupStartResponse { Message = "if an account with that email exists, a notice has been sent" };
+    }
+
+    public async Task<SignupValidateResponse> ValidateSignupAsync(string token, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(token))
+            return new SignupValidateResponse { Valid = false, Reason = "invalid" };
+
+        var tokenHash = HashToken(token);
+        var signupRequest = await _db.SignupRequests
+            .FirstOrDefaultAsync(s => s.TokenHash == tokenHash, ct);
+
+        if (signupRequest is null)
+            return new SignupValidateResponse { Valid = false, Reason = "invalid" };
+
+        if (signupRequest.UsedAt != null)
+            return new SignupValidateResponse { Valid = false, Reason = "used" };
+
+        if (signupRequest.ExpiresAt <= DateTime.UtcNow)
+            return new SignupValidateResponse { Valid = false, Reason = "expired" };
+
+        // Mask email for response
+        var maskedEmail = MaskEmail(signupRequest.EmailNormalized);
+        return new SignupValidateResponse
+        {
+            Valid = true,
+            MaskedEmail = maskedEmail,
+            ExpiresAt = signupRequest.ExpiresAt,
+        };
+    }
+
+    public async Task<TokenResponse> CompleteSignupAsync(SignupCompleteRequest request, string? clientIp, string? userAgent, CancellationToken ct)
+    {
+        var tokenHash = HashToken(request.Token);
+
+        // Look up token - must exist, be unused, not expired, and be newest for that email
+        var signupRequest = await _db.SignupRequests
+            .Include(s => s.EmailNormalized)
+            .FirstOrDefaultAsync(s => s.TokenHash == tokenHash, ct);
+
+        if (signupRequest is null || signupRequest.UsedAt != null || signupRequest.ExpiresAt <= DateTime.UtcNow)
+            throw new ApiErrorException(StatusCodes.Status400BadRequest, "signup_link_invalid");
+
+        // Ensure this is the newest token for this email
+        var newerToken = await _db.SignupRequests
+            .AnyAsync(s => s.EmailNormalized == signupRequest.EmailNormalized && s.CreatedAt > signupRequest.CreatedAt && s.TokenHash != null, ct);
+        if (newerToken)
+            throw new ApiErrorException(StatusCodes.Status400BadRequest, "signup_link_invalid");
+
+        // Validate username
+        var normUsername = request.Username.Trim().ToLowerInvariant();
+        if (normUsername.Length < 3 || normUsername.Length > 24)
+            throw new ValidationException(new Dictionary<string, string[]>
+            {
+                ["username"] = new[] { "username must be 3-24 characters" }
+            });
+        if (!System.Text.RegularExpressions.Regex.IsMatch(normUsername, @"^[a-z0-9_]+$"))
+            throw new ValidationException(new Dictionary<string, string[]>
+            {
+                ["username"] = new[] { "username can only contain letters, numbers, and underscore" }
+            });
+
+        // Validate password using existing policy
+        ValidatePassword(request.Password, normUsername, signupRequest.EmailNormalized);
+
+        // Check username uniqueness
+        var usernameTaken = await _db.Users.AnyAsync(u => u.NormalizedUsername == normUsername, ct);
+        if (usernameTaken)
+            throw new ApiErrorException(StatusCodes.Status409Conflict, "username_taken");
+
+        // Check email uniqueness (race condition: account created while link was open)
+        var emailTaken = await _db.Users.AnyAsync(u => u.NormalizedEmail == signupRequest.EmailNormalized, ct);
+        if (emailTaken)
+            throw new ApiErrorException(StatusCodes.Status409Conflict, "email_taken");
+
+        // Create user in transaction
+        await using var transaction = await _db.Database.BeginTransactionAsync(ct);
+        try
+        {
+            var user = new User
+            {
+                Username = request.Username.Trim(),
+                Email = signupRequest.EmailNormalized,
+                NormalizedUsername = normUsername,
+                NormalizedEmail = signupRequest.EmailNormalized,
+                Password = _hasher.HashPassword(null!, request.Password),
+                IsActive = true,
+                DateJoined = DateTime.UtcNow,
+                EmailVerifiedAt = DateTime.UtcNow,
+            };
+
+            _db.Users.Add(user);
+            await _db.SaveChangesAsync(ct);
+
+            // Create UserProfile
+            _db.UserProfiles.Add(new UserProfile { UserId = user.Id, LastSeen = DateTime.UtcNow });
+
+            // Create UserSettings with defaults
+            _db.UserSettings.Add(new UserSettings { UserId = user.Id, UpdatedAt = DateTime.UtcNow });
+
+            // Mark token as used
+            signupRequest.UsedAt = DateTime.UtcNow;
+
+            await _db.SaveChangesAsync(ct);
+
+            // Issue first refresh token (new family)
+            var tokenResponse = await _tokens.IssueRefreshAsync(user, clientIp, userAgent, ct);
+
+            await transaction.CommitAsync(ct);
+            return tokenResponse;
+        }
+        catch (Microsoft.EntityFrameworkCore.DbUpdateException ex) when (ex.InnerException is Npgsql.PostgresException pg && pg.SqlState == "23505")
+        {
+            await transaction.RollbackAsync(ct);
+            // Unique constraint violation - check which one
+            var constraint = pg.ConstraintName;
+            if (constraint?.Contains("username") == true)
+                throw new ApiErrorException(StatusCodes.Status409Conflict, "username_taken");
+            if (constraint?.Contains("email") == true)
+                throw new ApiErrorException(StatusCodes.Status409Conflict, "email_taken");
+            throw;
+        }
+    }
+
+    private static string MaskEmail(string email)
+    {
+        var atIndex = email.IndexOf('@');
+        if (atIndex <= 0) return "***";
+        var localPart = email.Substring(0, atIndex);
+        var maskedLocal = localPart.Length <= 1 ? "*" : localPart[0] + new string('*', localPart.Length - 1);
+        return maskedLocal + email.Substring(atIndex);
     }
 
     private static string HashCode(string code)

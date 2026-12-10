@@ -339,6 +339,26 @@ public class EmailTokenConfiguration : IEntityTypeConfiguration<EmailToken>
     }
 }
 
+public class SignupRequestConfiguration : IEntityTypeConfiguration<SignupRequest>
+{
+    public void Configure(EntityTypeBuilder<SignupRequest> b)
+    {
+        b.ToTable("signup_requests");
+        b.HasKey(s => s.Id);
+        b.Property(s => s.Id).HasColumnName("id").ValueGeneratedOnAdd();
+        b.Property(s => s.EmailNormalized).HasColumnName("email_normalized").HasMaxLength(254);
+        b.Property(s => s.TokenHash).HasColumnName("token_hash").HasMaxLength(64);
+        b.Property(s => s.ExpiresAt).HasColumnName("expires_at");
+        b.Property(s => s.UsedAt).HasColumnName("used_at");
+        b.Property(s => s.CreatedAt).HasColumnName("created_at");
+        b.Property(s => s.Ip).HasColumnName("ip").HasMaxLength(45);
+        b.Property(s => s.Outcome).HasColumnName("outcome");
+
+        b.HasIndex(s => new { s.EmailNormalized, s.CreatedAt });
+        b.HasIndex(s => s.TokenHash).IsUnique().HasFilter("token_hash IS NOT NULL");
+    }
+}
+
 // ---- file sharing (new tables, not in Django) ----
 
 public class StoredFileConfiguration : IEntityTypeConfiguration<StoredFile>

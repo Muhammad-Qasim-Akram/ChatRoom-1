@@ -50,6 +50,7 @@ builder.Services.Configure<JwtOptions>(builder.Configuration.GetSection("Jwt"));
 
 // Auth options
 builder.Services.Configure<AuthOptions>(builder.Configuration.GetSection("Auth"));
+builder.Services.Configure<SignupOptions>(builder.Configuration.GetSection("Signup"));
 
 // Email options
 builder.Services.Configure<EmailOptions>(builder.Configuration.GetSection("Email"));
@@ -133,6 +134,30 @@ builder.Services.AddRateLimiter(options =>
     options.AddFixedWindowLimiter("auth_refresh", o =>
     {
         o.PermitLimit = 50;
+        o.Window = TimeSpan.FromMinutes(1);
+        o.QueueProcessingOrder = QueueProcessingOrder.OldestFirst;
+        o.QueueLimit = 0;
+    });
+
+    // Signup policies (configured via SignupOptions)
+    var signupOptions = builder.Configuration.GetSection("Signup").Get<SignupOptions>() ?? new SignupOptions();
+    options.AddFixedWindowLimiter("signup_start", o =>
+    {
+        o.PermitLimit = signupOptions.MaxRequestsPerIpPerDay;
+        o.Window = TimeSpan.FromHours(24);
+        o.QueueProcessingOrder = QueueProcessingOrder.OldestFirst;
+        o.QueueLimit = 0;
+    });
+    options.AddFixedWindowLimiter("signup_validate", o =>
+    {
+        o.PermitLimit = 30;
+        o.Window = TimeSpan.FromMinutes(1);
+        o.QueueProcessingOrder = QueueProcessingOrder.OldestFirst;
+        o.QueueLimit = 0;
+    });
+    options.AddFixedWindowLimiter("signup_complete", o =>
+    {
+        o.PermitLimit = 10;
         o.Window = TimeSpan.FromMinutes(1);
         o.QueueProcessingOrder = QueueProcessingOrder.OldestFirst;
         o.QueueLimit = 0;
