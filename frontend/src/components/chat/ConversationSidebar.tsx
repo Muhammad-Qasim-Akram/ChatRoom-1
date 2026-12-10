@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { Bell } from 'lucide-react';
 import { getNotifications, markNotificationsRead, getUnreadCount } from '../../api/chat';
-import type { NotificationDto } from '../../types';
+import { useUserRealtime } from '../../context/UserRealtimeContext';
+import type { NotificationDto, UserNotification } from '../../types';
 import { ConversationList } from './ConversationList';
 import './ConversationSidebar.css';
 
@@ -14,10 +15,34 @@ export function ConversationSidebar({ activeSlug, onSelect }: ConversationSideba
   const [notifications, setNotifications] = useState<NotificationDto[]>([]);
   const [unreadCount, setUnreadCount] = useState<number>(0);
   const [showNotifs, setShowNotifs] = useState<boolean>(false);
+  const { frames } = useUserRealtime();
 
   useEffect(() => {
     fetchUnreadCount();
   }, []);
+
+  // Listen for real-time notifications
+  useEffect(() => {
+    const notificationFrames = frames.filter((f): f is UserNotification => f.type === 'notification');
+    if (notificationFrames.length > 0) {
+      const latest = notificationFrames[notificationFrames.length - 1];
+      // Add to notifications list
+      setNotifications((prev) => [
+        {
+          id: latest.notification.id,
+          sender_username: latest.notification.sender_username,
+          notif_type: latest.notification.notif_type,
+          preview: latest.notification.preview,
+          room_slug: latest.notification.room_slug,
+          is_read: latest.notification.is_read,
+          created_at: latest.notification.created_at,
+        },
+        ...prev,
+      ]);
+      // Increment unread count
+      setUnreadCount((prev) => prev + 1);
+    }
+  }, [frames]);
 
   const fetchUnreadCount = async () => {
     try {

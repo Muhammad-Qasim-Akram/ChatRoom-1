@@ -25,10 +25,12 @@ public class RoomsService : IRoomsService
 {
     private readonly AppDbContext _db;
     private readonly IRoomAccessService _access;
-    public RoomsService(AppDbContext db, IRoomAccessService access)
+    private readonly IUserConnectionManager _userConnections;
+    public RoomsService(AppDbContext db, IRoomAccessService access, IUserConnectionManager userConnections)
     {
         _db = db;
         _access = access;
+        _userConnections = userConnections;
     }
 
     public async Task<List<RoomDto>> ListAsync(long userId, CancellationToken ct)
@@ -167,7 +169,7 @@ public class RoomsService : IRoomsService
         var members = await _db.Rooms.AsNoTracking()
             .Where(r => r.Id == room.Id)
             .SelectMany(r => r.Members)
-            .Select(u => new UserSearchResultDto { Id = u.Id, Username = u.Username })
+            .Select(u => new UserSearchResultDto { Id = u.Id, Username = u.Username, Email = u.Email })
             .ToListAsync(ct);
 
         return new RoomDetailDto
@@ -181,6 +183,7 @@ public class RoomsService : IRoomsService
             MembersCount = dto.MembersCount,
             RecentMessages = recent,
             Members = members,
+            CreatedBy = room.CreatedBy,
         };
     }
 
@@ -232,10 +235,13 @@ public class RoomsService : IRoomsService
             }
             await _db.SaveChangesAsync(ct);
 
-            // Create notification for each added user
+            // Create notification for each added user AND broadcast in real-time
+            var creator = await _db.Users.FirstOrDefaultAsync(u => u.Id == userId, ct);
+            var creatorName = creator?.Username ?? "Someone";
+            
             foreach (var u in toAdd)
             {
-                _db.Notifications.Add(new Notification
+                var notification = new Notification
                 {
                     RecipientId = u.Id,
                     SenderId = userId,
@@ -243,9 +249,40 @@ public class RoomsService : IRoomsService
                     Preview = $"You were added to {room.Name}",
                     RoomId = room.Id,
                     CreatedAt = DateTime.UtcNow,
-                });
+                };
+                _db.Notifications.Add(notification);
             }
             await _db.SaveChangesAsync(ct);
+
+            // Broadcast notifications in real-time to added users
+            foreach (var u in toAdd)
+            {
+                var notification = await _db.Notifications
+                    .Where(n => n.RecipientId == u.Id && n.SenderId == userId && n.RoomId == room.Id)
+                    .OrderByDescending(n => n.CreatedAt)
+                    .FirstAsync(ct);
+
+                var frame = new
+                {
+                    type = "notification",
+                    notification = new
+                    {
+                        id = notification.Id,
+                        sender_username = creatorName,
+                        notif_type = notification.NotifType,
+                        preview = notification.Preview,
+                        room_slug = room.Slug,
+                        is_read = notification.IsRead,
+                        created_at = notification.CreatedAt.ToString("yyyy-MM-ddTHH:mm:ss.fffZ"),
+                    }
+                };
+
+                var json = System.Text.Json.JsonSerializer.Serialize(frame, new System.Text.Json.JsonSerializerOptions
+                {
+                    PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.SnakeCaseLower
+                });
+                await _userConnections.SendToUserAsync(u.Id, json, ct);
+            }
 
             return await GetDtoByIdAsync(userId, room.Id, ct);
         }
@@ -337,7 +374,7 @@ public class RoomsService : IRoomsService
                 .Where(u => u.Id != userId && (u.Username.StartsWith(q) || u.Email.StartsWith(q)))
                 .OrderBy(u => u.Username)
                 .Take(10)
-                .Select(u => new UserSearchResultDto { Id = u.Id, Username = u.Username })
+                .Select(u => new UserSearchResultDto { Id = u.Id, Username = u.Username, Email = u.Email })
                 .ToListAsync(ct);
         }
 

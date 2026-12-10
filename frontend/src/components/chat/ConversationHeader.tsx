@@ -1,10 +1,11 @@
 import React, { useState, useEffect } from 'react';
-import { ArrowLeft, Users, MessageSquare, Phone, Video, X, Loader2 } from 'lucide-react';
+import { ArrowLeft, Users, MessageSquare, Phone, Video, X, Loader2, UserPlus } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useUserRealtime } from '../../context/UserRealtimeContext';
 import { startCall, getCallToken, answerCall, endCall, declineCall } from '../../api/calls';
+import { addMembers, searchUsers } from '../../api/chat';
 import { RoomMemberManagement } from './RoomMemberManagement';
-import type { RoomDetailDto, UserCallRinging } from '../../types';
+import type { RoomDetailDto, UserCallRinging, UserSearchResultDto } from '../../types';
 import './ConversationHeader.css';
 
 interface ConversationHeaderProps {
@@ -20,13 +21,33 @@ interface ConversationHeaderProps {
 export function ConversationHeader({ room, connected, statusText, onBack, currentUserId, onRoomDeleted, onRoomLeft }: ConversationHeaderProps) {
   const isDirect = room?.type === 'direct';
   const isPrivateOrPublic = room?.type === 'private' || room?.type === 'public';
-  const AvatarIcon = isDirect ? Users : MessageSquare;
+  const isPrivate = room?.type === 'private';
+  const memberCount = room?.members_count ?? 0;
+  const isTwoMemberRoom = memberCount === 2;
+  const isCreator = room?.created_by === currentUserId;
+  
+  // Determine if calls are enabled for this room
+  const canCall = isDirect || isPrivate;
+  const isGroupCall = isPrivate && memberCount > 2;
+  
+  // For 2-member rooms (direct or private with 2 members), show other user's name option
+  const [showOtherUserName, setShowOtherUserName] = useState(false);
+  const otherMember = isTwoMemberRoom && room?.members?.find(m => m.id !== currentUserId);
+  const displayName = showOtherUserName && otherMember ? otherMember.username : (room?.name || 'Conversation');
+  const AvatarIcon = isDirect || isTwoMemberRoom ? Users : MessageSquare;
   const { user: _user, accessToken } = useAuth();
   const { connected: userConnected, clientId, frames } = useUserRealtime();
   const [callState, setCallState] = useState<'idle' | 'ringing' | 'connecting' | 'active'>('idle');
   const [incomingCall, setIncomingCall] = useState<UserCallRinging | null>(null);
   const [outgoingCall, setOutgoingCall] = useState<{ callId: string; type: 'audio' | 'video' } | null>(null);
   const [error, setError] = useState<string>('');
+  
+  // Add members state
+  const [showAddMembers, setShowAddMembers] = useState(false);
+  const [memberQuery, setMemberQuery] = useState('');
+  const [memberResults, setMemberResults] = useState<UserSearchResultDto[]>([]);
+  const [selectedMembers, setSelectedMembers] = useState<{ id: number; username: string }[]>([]);
+  const [addingMembers, setAddingMembers] = useState(false);
 
   const dismissedCallIdsRef = React.useRef<Set<string>>(new Set());
 
@@ -62,6 +83,44 @@ export function ConversationHeader({ room, connected, statusText, onBack, curren
       setIncomingCall(null);
     }
   }, [frames, callState, outgoingCall, incomingCall]);
+
+  // Live member search for adding members (min 2 chars)
+  useEffect(() => {
+    const q = memberQuery.trim();
+    if (q.length < 2) { setMemberResults([]); return; }
+    let active = true;
+    searchUsers(q).then((res) => { if (active) setMemberResults(res.data); }).catch(() => undefined);
+    return () => { active = false; };
+  }, [memberQuery]);
+
+  const addMember = (u: { id: number; username: string }) => {
+    setSelectedMembers((prev) => (prev.some((m) => m.id === u.id) ? prev : [...prev, u]));
+    setMemberQuery('');
+    setMemberResults([]);
+  };
+
+  const removeSelectedMember = (id: number) => {
+    setSelectedMembers((prev) => prev.filter((m) => m.id !== id));
+  };
+
+  const handleAddMembers = async () => {
+    if (!room || selectedMembers.length === 0) return;
+    setAddingMembers(true);
+    setError('');
+    try {
+      const usernames = selectedMembers.map((m) => m.username);
+      await addMembers(room.slug, usernames);
+      setShowAddMembers(false);
+      setSelectedMembers([]);
+      setMemberQuery('');
+      setMemberResults([]);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Failed to add members';
+      setError(message);
+    } finally {
+      setAddingMembers(false);
+    }
+  };
 
   const handleStartCall = async (type: 'audio' | 'video') => {
     if (!room || !accessToken) return;
@@ -201,6 +260,58 @@ export function ConversationHeader({ room, connected, statusText, onBack, curren
           </span>
           <button className="call-btn end" onClick={handleEndCall}>
             <X size={18} /> End
+          </button>
+        </div>
+      )}
+
+      {isPrivateOrPublic && room && !showAddMembers && isCreator && (
+        <div className="header-actions add-members-btn">
+          <button className="call-btn secondary" onClick={() => setShowAddMembers(true)}>
+            <UserPlus size={18} /> Add members
+          </button>
+        </div>
+      )}
+
+      {isPrivateOrPublic && room && showAddMembers && (
+        <div className="header-actions add-members-panel">
+          <div className="add-members-search">
+            <input
+              type="text"
+              placeholder="Search username or email..."
+              value={memberQuery}
+              onChange={(e) => setMemberQuery(e.target.value)}
+              autoFocus
+            />
+            {memberResults.length > 0 && (
+              <ul className="member-search-results">
+                {memberResults.map((u) => (
+                  <li key={u.id} onClick={() => addMember(u)}>
+                    <span>{u.username}</span>
+                    {u.email && <span className="user-email">{u.email}</span>}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+          {selectedMembers.length > 0 && (
+            <div className="selected-members">
+              {selectedMembers.map((m) => (
+                <span key={m.id} className="selected-member-tag">
+                  {m.username}
+                  <button type="button" onClick={() => removeSelectedMember(m.id)}>&times;</button>
+                </span>
+              ))}
+              <button
+                className="call-btn primary"
+                onClick={handleAddMembers}
+                disabled={addingMembers}
+              >
+                {addingMembers ? 'Adding…' : `Add ${selectedMembers.length} member(s)`}
+              </button>
+            </div>
+          )}
+          <button className="call-btn secondary" onClick={() => { setShowAddMembers(false); setMemberQuery(''); setMemberResults([]); setSelectedMembers([]); }}>
+            Cancel
           </button>
         </div>
       )}

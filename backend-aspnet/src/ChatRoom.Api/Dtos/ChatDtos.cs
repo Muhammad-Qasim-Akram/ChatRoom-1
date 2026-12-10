@@ -20,6 +20,7 @@ public class RoomDetailDto : RoomDto
 {
     public List<MessageDto> RecentMessages { get; set; } = new(); // "recent_messages" (last 50, ascending)
     public List<UserSearchResultDto> Members { get; set; } = new(); // "members"
+    public long? CreatedBy { get; set; } // "created_by" - room creator
 }
 
 public class MessageDto
@@ -90,6 +91,7 @@ public class UserSearchResultDto
 {
     public long Id { get; set; }
     public string Username { get; set; } = "";
+    public string Email { get; set; } = "";
 }
 
 public class ReactRequest

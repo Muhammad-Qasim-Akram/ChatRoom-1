@@ -18,6 +18,7 @@ export interface RoomDto {
 export interface RoomDetailDto extends RoomDto {
   recent_messages: MessageDto[]; // last 50, ascending
   members: UserSearchResultDto[]; // room members
+  created_by: number | null; // room creator
 }
 
 export interface MessageDto {
@@ -76,6 +77,7 @@ export interface AddMembersRequest {
 export interface UserSearchResultDto {
   id: number;
   username: string;
+  email: string;
 }
 
 export interface ReactRequest {

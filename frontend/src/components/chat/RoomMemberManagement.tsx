@@ -1,8 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { UserMinus, LogOut, Trash2, X, AlertCircle, Users } from 'lucide-react';
-import { removeMember, leaveRoom, deleteRoom, getRoom } from '../../api/chat';
-import type { RoomDetailDto } from '../../types';
+import { removeMember, leaveRoom, deleteRoom } from '../../api/chat';
+import type { RoomDetailDto, UserSearchResultDto } from '../../types';
 import './RoomMemberManagement.css';
 
 interface RoomMemberManagementProps {
@@ -14,36 +14,19 @@ interface RoomMemberManagementProps {
 
 export function RoomMemberManagement({ room, currentUserId, onRoomDeleted, onRoomLeft }: RoomMemberManagementProps) {
   const [isOpen, setIsOpen] = useState(false);
-  const [members, setMembers] = useState<{ id: number; username: string }[]>([]);
+  const [members, setMembers] = useState<UserSearchResultDto[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>('');
   const [confirmAction, setConfirmAction] = useState<{ type: 'leave' | 'delete'; username?: string } | null>(null);
   const navigate = useNavigate();
 
-  const isCreator = room?.type !== 'direct' && room?.members_count !== undefined;
-  // We need to track who the creator is - we'll need to fetch this from the room detail
+  const isCreator = room?.created_by === currentUserId;
 
   useEffect(() => {
-    if (room && room.id) {
-      loadMembers();
+    if (room && room.id && room.members) {
+      setMembers(room.members);
     }
   }, [room]);
-
-  const loadMembers = async () => {
-    if (!room) return;
-    try {
-      setLoading(true);
-      const res = await getRoom(room.slug);
-      if (res.data) {
-        setMembers(res.data.recent_messages ? [] : []); // We'll need to get members from somewhere
-        // The RoomDetailDto doesn't include members list, we need to add that or fetch differently
-      }
-    } catch (err) {
-      console.error('Failed to load members', err);
-    } finally {
-      setLoading(false);
-    }
-  };
 
   const handleRemoveMember = async (username: string) => {
     if (!room) return;
@@ -55,6 +38,7 @@ export function RoomMemberManagement({ room, currentUserId, onRoomDeleted, onRoo
   };
 
   const handleDeleteRoom = () => {
+    if (!isCreator) return;
     setConfirmAction({ type: 'delete' });
   };
 
@@ -74,7 +58,7 @@ export function RoomMemberManagement({ room, currentUserId, onRoomDeleted, onRoo
         onRoomLeft();
         navigate('/rooms');
         return;
-      } else if (confirmAction.type === 'delete') {
+      } else if (confirmAction.type === 'delete' && isCreator) {
         await deleteRoom(room.slug);
         setConfirmAction(null);
         setIsOpen(false);
@@ -151,8 +135,7 @@ export function RoomMemberManagement({ room, currentUserId, onRoomDeleted, onRoo
               <LogOut size={16} /> Leave room
             </button>
             
-            {/* Only show delete for creator - we'd need to know who the creator is */}
-            {room.type !== 'direct' && (
+            {isCreator && (
               <button
                 type="button"
                 className="action-btn delete"

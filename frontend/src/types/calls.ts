@@ -68,9 +68,23 @@ export interface UserCallWarning {
   warning: 'duration_limit_5_minutes';
 }
 
+export interface UserNotification {
+  type: 'notification';
+  notification: {
+    id: number;
+    sender_username: string;
+    notif_type: string;
+    preview: string;
+    room_slug: string | null;
+    is_read: boolean;
+    created_at: string;
+  };
+}
+
 export type UserServerFrame =
   | UserCallRinging
   | UserCallAnsweredElsewhere
   | UserCallEnded
   | UserCallInProgress
-  | UserCallWarning;
+  | UserCallWarning
+  | UserNotification;

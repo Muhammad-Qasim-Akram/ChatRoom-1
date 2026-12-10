@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { useAuth } from './AuthContext';
 import { assertNever } from '../types';
-import type { CallStatus, CallType, UserServerFrame } from '../types';
+import type { CallStatus, CallType, UserServerFrame, UserNotification } from '../types';
 
 interface UserRealtimeContextValue {
   connected: boolean;
@@ -99,6 +99,29 @@ function decodeFrame(value: unknown): UserServerFrame {
         };
       }
       break;
+    case 'notification':
+      if (isRecord(value.notification) &&
+          typeof value.notification.id === 'number' &&
+          typeof value.notification.sender_username === 'string' &&
+          typeof value.notification.notif_type === 'string' &&
+          typeof value.notification.preview === 'string' &&
+          (value.notification.room_slug === null || typeof value.notification.room_slug === 'string') &&
+          typeof value.notification.is_read === 'boolean' &&
+          typeof value.notification.created_at === 'string') {
+        return {
+          type: 'notification',
+          notification: {
+            id: value.notification.id,
+            sender_username: value.notification.sender_username,
+            notif_type: value.notification.notif_type,
+            preview: value.notification.preview,
+            room_slug: value.notification.room_slug,
+            is_read: value.notification.is_read,
+            created_at: value.notification.created_at,
+          },
+        };
+      }
+      break;
     default:
       throw new Error(`Unknown user WebSocket frame type: ${value.type}`);
   }
@@ -113,6 +136,7 @@ function appendFrame(current: UserServerFrame[], frame: UserServerFrame): UserSe
     case 'call_ended':
     case 'call_in_progress':
     case 'call_warning':
+    case 'notification':
       return [...current.slice(-49), frame];
     default:
       return assertNever(frame);
