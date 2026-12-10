@@ -669,9 +669,19 @@ namespace ChatRoom.Api.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
 
+                    b.Property<long?>("AvatarFileId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("avatar_file_id");
+
                     b.Property<DateTime>("DateJoined")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("date_joined");
+
+                    b.Property<string>("DisplayName")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasColumnName("display_name");
 
                     b.Property<string>("Email")
                         .IsRequired()
@@ -710,6 +720,10 @@ namespace ChatRoom.Api.Migrations
                         .HasMaxLength(150)
                         .HasColumnType("character varying(150)")
                         .HasColumnName("last_name");
+
+                    b.Property<DateTime?>("LastSeenAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("last_seen_at");
 
                     b.Property<string>("NormalizedEmail")
                         .IsRequired()
@@ -790,6 +804,79 @@ namespace ChatRoom.Api.Migrations
                         .IsUnique();
 
                     b.ToTable("chat_userprofile", (string)null);
+                });
+
+            modelBuilder.Entity("ChatRoom.Api.Data.Entities.UserSettings", b =>
+                {
+                    b.Property<long>("UserId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("user_id");
+
+                    b.Property<string>("AddToGroups")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasDefaultValue("contacts")
+                        .HasColumnName("add_to_groups");
+
+                    b.Property<bool>("Discoverable")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true)
+                        .HasColumnName("discoverable");
+
+                    b.Property<bool>("NotifyDesktop")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("notify_desktop");
+
+                    b.Property<bool>("NotifyMentionsOnly")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("notify_mentions_only");
+
+                    b.Property<bool>("NotifySounds")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true)
+                        .HasColumnName("notify_sounds");
+
+                    b.Property<bool>("ReadReceipts")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true)
+                        .HasColumnName("read_receipts");
+
+                    b.Property<bool>("RequireMessageApproval")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true)
+                        .HasColumnName("require_message_approval");
+
+                    b.Property<bool>("ShowOnline")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true)
+                        .HasColumnName("show_online");
+
+                    b.Property<string>("Theme")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasDefaultValue("system")
+                        .HasColumnName("theme");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("UserId");
+
+                    b.ToTable("user_settings", (string)null);
                 });
 
             modelBuilder.Entity("RoomUser", b =>
@@ -1005,6 +1092,17 @@ namespace ChatRoom.Api.Migrations
                     b.Navigation("User");
                 });
 
+            modelBuilder.Entity("ChatRoom.Api.Data.Entities.UserSettings", b =>
+                {
+                    b.HasOne("ChatRoom.Api.Data.Entities.User", "User")
+                        .WithOne("Settings")
+                        .HasForeignKey("ChatRoom.Api.Data.Entities.UserSettings", "UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("User");
+                });
+
             modelBuilder.Entity("RoomUser", b =>
                 {
                     b.HasOne("ChatRoom.Api.Data.Entities.User", null)
@@ -1057,6 +1155,8 @@ namespace ChatRoom.Api.Migrations
                     b.Navigation("RefreshTokens");
 
                     b.Navigation("SentNotifications");
+
+                    b.Navigation("Settings");
                 });
 #pragma warning restore 612, 618
         }

@@ -21,12 +21,6 @@ public class AuthTests : IAsyncLifetime
             username = "alice", email = "a@x.com", password = "MySecret123", password2 = "MySecret123",
         });
 
-        if (res.StatusCode != HttpStatusCode.Created)
-        {
-            var errorBody = await res.Content.ReadAsStringAsync();
-            throw new Exception($"Registration failed with {res.StatusCode}: {errorBody}");
-        }
-
         Assert.Equal(HttpStatusCode.Created, res.StatusCode);
         var body = await res.Content.ReadFromJsonAsync<JsonElement>();
         Assert.True(body.TryGetProperty("id", out _));

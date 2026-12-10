@@ -32,10 +32,18 @@ public class UserConfiguration : IEntityTypeConfiguration<User>
         b.Property(u => u.EmailVerifiedAt).HasColumnName("email_verified_at");
         b.Property(u => u.NormalizedUsername).HasColumnName("normalized_username").HasMaxLength(150);
         b.Property(u => u.NormalizedEmail).HasColumnName("normalized_email").HasMaxLength(254);
+        b.Property(u => u.DisplayName).HasColumnName("display_name").HasMaxLength(40);
+        b.Property(u => u.AvatarFileId).HasColumnName("avatar_file_id");
+        b.Property(u => u.LastSeenAt).HasColumnName("last_seen_at");
 
         b.HasIndex(u => u.Username).IsUnique();  // Django unique username
         b.HasIndex(u => u.NormalizedUsername).IsUnique().HasDatabaseName("IX_auth_user_normalized_username");
         b.HasIndex(u => u.NormalizedEmail).IsUnique().HasDatabaseName("IX_auth_user_normalized_email");
+
+        b.HasOne(u => u.Settings)
+            .WithOne(s => s.User)
+            .HasForeignKey<UserSettings>(s => s.UserId)
+            .OnDelete(DeleteBehavior.Cascade);
     }
 }
 
@@ -59,6 +67,31 @@ public class UserProfileConfiguration : IEntityTypeConfiguration<UserProfile>
             .OnDelete(DeleteBehavior.Cascade);
 
         b.HasIndex(p => p.UserId).IsUnique();    // OneToOne => unique FK
+    }
+}
+
+public class UserSettingsConfiguration : IEntityTypeConfiguration<UserSettings>
+{
+    public void Configure(EntityTypeBuilder<UserSettings> b)
+    {
+        b.ToTable("user_settings");
+        b.HasKey(s => s.UserId);
+        b.Property(s => s.UserId).HasColumnName("user_id");
+        b.Property(s => s.Discoverable).HasColumnName("discoverable").HasDefaultValue(true);
+        b.Property(s => s.AddToGroups).HasColumnName("add_to_groups").HasMaxLength(20).HasDefaultValue("contacts");
+        b.Property(s => s.RequireMessageApproval).HasColumnName("require_message_approval").HasDefaultValue(true);
+        b.Property(s => s.ShowOnline).HasColumnName("show_online").HasDefaultValue(true);
+        b.Property(s => s.ReadReceipts).HasColumnName("read_receipts").HasDefaultValue(true);
+        b.Property(s => s.NotifySounds).HasColumnName("notify_sounds").HasDefaultValue(true);
+        b.Property(s => s.NotifyDesktop).HasColumnName("notify_desktop").HasDefaultValue(false);
+        b.Property(s => s.NotifyMentionsOnly).HasColumnName("notify_mentions_only").HasDefaultValue(false);
+        b.Property(s => s.Theme).HasColumnName("theme").HasMaxLength(20).HasDefaultValue("system");
+        b.Property(s => s.UpdatedAt).HasColumnName("updated_at");
+
+        b.HasOne(s => s.User)
+            .WithOne(u => u.Settings)
+            .HasForeignKey<UserSettings>(s => s.UserId)
+            .OnDelete(DeleteBehavior.Cascade);
     }
 }
 

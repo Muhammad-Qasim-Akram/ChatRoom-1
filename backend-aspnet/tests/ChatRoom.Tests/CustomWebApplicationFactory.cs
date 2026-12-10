@@ -36,6 +36,27 @@ public class CustomWebApplicationFactory : WebApplicationFactory<Program>
         Environment.SetEnvironmentVariable("Jwt__SigningKey", "test_signing_key_1234567890_abcdefghijklmnop");
         Environment.SetEnvironmentVariable("ConnectionStrings__Default", "Host=localhost;Database=test;Username=test;Password=test");
         Environment.SetEnvironmentVariable("Auth__RequireVerifiedEmail", "false");
+        // Disable rate limiting for tests - high limits + 1 second windows
+        Environment.SetEnvironmentVariable("Auth__Login__PermitLimit", "1000");
+        Environment.SetEnvironmentVariable("Auth__Login__WindowSeconds", "1");
+        Environment.SetEnvironmentVariable("Auth__Register__PermitLimit", "1000");
+        Environment.SetEnvironmentVariable("Auth__Register__WindowSeconds", "1");
+        Environment.SetEnvironmentVariable("Auth__VerifyEmail__PermitLimit", "1000");
+        Environment.SetEnvironmentVariable("Auth__VerifyEmail__WindowSeconds", "1");
+        Environment.SetEnvironmentVariable("Auth__ResendVerification__PermitLimit", "1000");
+        Environment.SetEnvironmentVariable("Auth__ResendVerification__WindowSeconds", "1");
+        Environment.SetEnvironmentVariable("Auth__ResendVerificationHourly__PermitLimit", "1000");
+        Environment.SetEnvironmentVariable("Auth__ResendVerificationHourly__WindowSeconds", "1");
+        Environment.SetEnvironmentVariable("Auth__ForgotPassword__PermitLimit", "1000");
+        Environment.SetEnvironmentVariable("Auth__ForgotPassword__WindowSeconds", "1");
+        Environment.SetEnvironmentVariable("Auth__ForgotPasswordHourly__PermitLimit", "1000");
+        Environment.SetEnvironmentVariable("Auth__ForgotPasswordHourly__WindowSeconds", "1");
+        Environment.SetEnvironmentVariable("Auth__ResetPassword__PermitLimit", "1000");
+        Environment.SetEnvironmentVariable("Auth__ResetPassword__WindowSeconds", "1");
+        Environment.SetEnvironmentVariable("Auth__UsernameAvailable__PermitLimit", "1000");
+        Environment.SetEnvironmentVariable("Auth__UsernameAvailable__WindowSeconds", "1");
+        Environment.SetEnvironmentVariable("Auth__ChangePassword__PermitLimit", "1000");
+        Environment.SetEnvironmentVariable("Auth__ChangePassword__WindowSeconds", "1");
 
         _connection = new SqliteConnection("DataSource=:memory:");
         _connection.Open();

@@ -15,8 +15,26 @@ public class RealtimeServiceTests
     {
         var (db, _) = await TestDb.NewAsync();
 
-        var a = new User { Username = "alice", Password = "x", DateJoined = DateTime.UtcNow };
-        var b = new User { Username = "bob", Password = "x", DateJoined = DateTime.UtcNow };
+        var a = new User 
+        { 
+            Username = "alice", 
+            NormalizedUsername = "alice",
+            Email = "alice@test.com",
+            NormalizedEmail = "alice@test.com",
+            Password = "x", 
+            DateJoined = DateTime.UtcNow,
+            IsActive = true
+        };
+        var b = new User 
+        { 
+            Username = "bob", 
+            NormalizedUsername = "bob",
+            Email = "bob@test.com",
+            NormalizedEmail = "bob@test.com",
+            Password = "x", 
+            DateJoined = DateTime.UtcNow,
+            IsActive = true
+        };
         db.Users.AddRange(a, b);
         await db.SaveChangesAsync();
 
