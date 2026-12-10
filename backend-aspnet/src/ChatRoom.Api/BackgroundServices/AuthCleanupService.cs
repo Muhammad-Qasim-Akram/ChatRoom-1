@@ -1,0 +1,64 @@
+using ChatRoom.Api.Data;
+using ChatRoom.Api.Data.Entities;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+
+namespace ChatRoom.Api.BackgroundServices;
+
+public class AuthCleanupService : BackgroundService
+{
+    private static readonly TimeSpan Interval = TimeSpan.FromHours(6);
+    private static readonly TimeSpan EmailTokenAgeLimit = TimeSpan.FromHours(24);
+    private static readonly TimeSpan RefreshTokenAgeLimit = TimeSpan.FromDays(30);
+
+    private readonly IServiceScopeFactory _scopeFactory;
+    private readonly ILogger<AuthCleanupService> _logger;
+
+    public AuthCleanupService(IServiceScopeFactory scopeFactory, ILogger<AuthCleanupService> logger)
+    {
+        _scopeFactory = scopeFactory;
+        _logger = logger;
+    }
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        try { await Task.Delay(TimeSpan.FromMinutes(5), stoppingToken); }
+        catch (OperationCanceledException) { return; }
+
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try { await CleanupOnceAsync(stoppingToken); }
+            catch (OperationCanceledException) { break; }
+            catch (Exception ex) { _logger.LogError(ex, "Auth cleanup pass failed"); }
+
+            try { await Task.Delay(Interval, stoppingToken); }
+            catch (OperationCanceledException) { break; }
+        }
+    }
+
+    public async Task CleanupOnceAsync(CancellationToken ct)
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+
+        var emailTokenCutoff = DateTime.UtcNow - EmailTokenAgeLimit;
+        var refreshTokenCutoff = DateTime.UtcNow - RefreshTokenAgeLimit;
+
+        // Delete expired or used email_tokens older than 24 hours
+        var deletedEmailTokens = await db.EmailTokens
+            .Where(t => (t.UsedAt != null || t.ExpiresAt < DateTime.UtcNow) && t.CreatedAt < emailTokenCutoff)
+            .ExecuteDeleteAsync(ct);
+
+        if (deletedEmailTokens > 0)
+            _logger.LogInformation("Cleaned up {Count} expired/used email tokens", deletedEmailTokens);
+
+        // Delete expired refresh tokens older than 30 days (already revoked)
+        var deletedRefreshTokens = await db.RefreshTokens
+            .Where(t => t.RevokedAt != null && t.RevokedAt < refreshTokenCutoff)
+            .ExecuteDeleteAsync(ct);
+
+        if (deletedRefreshTokens > 0)
+            _logger.LogInformation("Cleaned up {Count} expired refresh tokens", deletedRefreshTokens);
+    }
+}

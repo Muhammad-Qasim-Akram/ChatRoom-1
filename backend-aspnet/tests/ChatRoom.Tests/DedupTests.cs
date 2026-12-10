@@ -29,7 +29,7 @@ public class DedupTests
 
     private static async Task<(HttpClient client, long roomId)> SetupAsync(CustomWebApplicationFactory f)
     {
-        var (token, _, _) = await IntegrationHelpers.RegisterAndLoginAsync(f, "alice", "a@x.com", "secret1");
+        var (token, _, _) = await IntegrationHelpers.RegisterAndLoginAsync(f, "alice", "a@x.com", "secret123");
         var c = f.CreateClient();
         c.DefaultRequestHeaders.Authorization = new("Bearer", token);
         var room = await (await c.PostAsJsonAsync("/api/chat/rooms/", new { name = "G" })).Content.ReadFromJsonAsync<JsonElement>();

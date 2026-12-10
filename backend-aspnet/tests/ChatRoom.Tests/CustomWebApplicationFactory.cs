@@ -1,5 +1,6 @@
 using System.Data.Common;
 using ChatRoom.Api.Data;
+using ChatRoom.Api.Services;
 using ChatRoom.Api.Storage;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -21,10 +22,12 @@ public class CustomWebApplicationFactory : WebApplicationFactory<Program>
     private readonly DbConnection _connection;
     private readonly FakeFileStorage _storage = new();
     private readonly FakeCallProvider _callProvider = new();
+    private readonly FakeEmailSender _emailSender = new();
 
     // Test access to the fake storage (e.g. to push uploaded part bytes).
     public FakeFileStorage Storage => _storage;
     public FakeCallProvider CallProvider => _callProvider;
+    public FakeEmailSender EmailSender => _emailSender;
 
     public CustomWebApplicationFactory()
     {
@@ -32,6 +35,7 @@ public class CustomWebApplicationFactory : WebApplicationFactory<Program>
         Environment.SetEnvironmentVariable("Jwt__Audience", "TestAudience");
         Environment.SetEnvironmentVariable("Jwt__SigningKey", "test_signing_key_1234567890_abcdefghijklmnop");
         Environment.SetEnvironmentVariable("ConnectionStrings__Default", "Host=localhost;Database=test;Username=test;Password=test");
+        Environment.SetEnvironmentVariable("Auth__RequireVerifiedEmail", "false");
 
         _connection = new SqliteConnection("DataSource=:memory:");
         _connection.Open();
@@ -60,6 +64,11 @@ public class CustomWebApplicationFactory : WebApplicationFactory<Program>
             var callProvider = services.Where(d => d.ServiceType == typeof(ChatRoom.Api.Services.ICallProvider)).ToList();
             foreach (var descriptor in callProvider) services.Remove(descriptor);
             services.AddSingleton<ChatRoom.Api.Services.ICallProvider>(_callProvider);
+
+            // Replace email sender with fake for testing
+            var emailSender = services.Where(d => d.ServiceType == typeof(IEmailSender)).ToList();
+            foreach (var d in emailSender) services.Remove(d);
+            services.AddSingleton<IEmailSender>(_emailSender);
         });
     }
 
@@ -88,4 +97,35 @@ public class CustomWebApplicationFactory : WebApplicationFactory<Program>
             Environment.SetEnvironmentVariable("ConnectionStrings__Default", null);
         }
     }
+}
+
+// Simple fake email sender that captures sent emails for testing
+public class FakeEmailSender : IEmailSender
+{
+    private readonly List<EmailMessage> _sentEmails = new();
+    public IReadOnlyList<EmailMessage> SentEmails => _sentEmails;
+
+    public Task SendAsync(string toEmail, string subject, string htmlBody, string textBody, CancellationToken ct)
+    {
+        _sentEmails.Add(new EmailMessage
+        {
+            ToEmail = toEmail,
+            Subject = subject,
+            HtmlBody = htmlBody,
+            TextBody = textBody,
+            SentAt = DateTime.UtcNow
+        });
+        return Task.CompletedTask;
+    }
+
+    public void Clear() => _sentEmails.Clear();
+}
+
+public class EmailMessage
+{
+    public string ToEmail { get; set; } = "";
+    public string Subject { get; set; } = "";
+    public string HtmlBody { get; set; } = "";
+    public string TextBody { get; set; } = "";
+    public DateTime SentAt { get; set; }
 }

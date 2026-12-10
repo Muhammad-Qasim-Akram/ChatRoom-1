@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using ChatRoom.Api.BackgroundServices;
 using ChatRoom.Api.Data;
 using ChatRoom.Api.Data.Entities;
 using ChatRoom.Api.Middleware;
@@ -8,9 +9,12 @@ using ChatRoom.Api.Security;
 using ChatRoom.Api.Services;
 using ChatRoom.Api.Storage;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
+using System.Threading.RateLimiting;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -44,6 +48,105 @@ if (string.IsNullOrWhiteSpace(jwt.SigningKey))
 }
 builder.Services.Configure<JwtOptions>(builder.Configuration.GetSection("Jwt"));
 
+// Auth options
+builder.Services.Configure<AuthOptions>(builder.Configuration.GetSection("Auth"));
+
+// Email options
+builder.Services.Configure<EmailOptions>(builder.Configuration.GetSection("Email"));
+
+// Rate limiting
+builder.Services.AddRateLimiter(options =>
+{
+    options.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(ctx =>
+        RateLimitPartition.GetFixedWindowLimiter("global", _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = 1000,
+            Window = TimeSpan.FromMinutes(1),
+        }));
+
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.OnRejected = async (context, token) =>
+    {
+        context.HttpContext.Response.Headers["Retry-After"] = "60";
+        await ValueTask.CompletedTask;
+    };
+
+    // Named policies for auth endpoints (configured via AuthOptions)
+    var authOptions = builder.Configuration.GetSection("Auth").Get<AuthOptions>() ?? new AuthOptions();
+
+    options.AddFixedWindowLimiter("auth_login", o =>
+    {
+        o.PermitLimit = authOptions.Login.PermitLimit;
+        o.Window = TimeSpan.FromSeconds(authOptions.Login.WindowSeconds);
+        o.QueueProcessingOrder = QueueProcessingOrder.OldestFirst;
+        o.QueueLimit = 0;
+    });
+    options.AddFixedWindowLimiter("auth_register", o =>
+    {
+        o.PermitLimit = authOptions.Register.PermitLimit;
+        o.Window = TimeSpan.FromSeconds(authOptions.Register.WindowSeconds);
+        o.QueueProcessingOrder = QueueProcessingOrder.OldestFirst;
+        o.QueueLimit = 0;
+    });
+    options.AddFixedWindowLimiter("auth_verify_email", o =>
+    {
+        o.PermitLimit = authOptions.VerifyEmail.PermitLimit;
+        o.Window = TimeSpan.FromSeconds(authOptions.VerifyEmail.WindowSeconds);
+        o.QueueProcessingOrder = QueueProcessingOrder.OldestFirst;
+        o.QueueLimit = 0;
+    });
+    options.AddFixedWindowLimiter("auth_resend_verification", o =>
+    {
+        o.PermitLimit = authOptions.ResendVerification.PermitLimit;
+        o.Window = TimeSpan.FromSeconds(authOptions.ResendVerification.WindowSeconds);
+        o.QueueProcessingOrder = QueueProcessingOrder.OldestFirst;
+        o.QueueLimit = 0;
+    });
+    options.AddFixedWindowLimiter("auth_forgot_password", o =>
+    {
+        o.PermitLimit = authOptions.ForgotPassword.PermitLimit;
+        o.Window = TimeSpan.FromSeconds(authOptions.ForgotPassword.WindowSeconds);
+        o.QueueProcessingOrder = QueueProcessingOrder.OldestFirst;
+        o.QueueLimit = 0;
+    });
+    options.AddFixedWindowLimiter("auth_reset_password", o =>
+    {
+        o.PermitLimit = authOptions.ResetPassword.PermitLimit;
+        o.Window = TimeSpan.FromSeconds(authOptions.ResetPassword.WindowSeconds);
+        o.QueueProcessingOrder = QueueProcessingOrder.OldestFirst;
+        o.QueueLimit = 0;
+    });
+    options.AddFixedWindowLimiter("auth_change_password", o =>
+    {
+        o.PermitLimit = authOptions.ChangePassword.PermitLimit;
+        o.Window = TimeSpan.FromSeconds(authOptions.ChangePassword.WindowSeconds);
+        o.QueueProcessingOrder = QueueProcessingOrder.OldestFirst;
+        o.QueueLimit = 0;
+    });
+    options.AddFixedWindowLimiter("auth_username_available", o =>
+    {
+        o.PermitLimit = authOptions.UsernameAvailable.PermitLimit;
+        o.Window = TimeSpan.FromSeconds(authOptions.UsernameAvailable.WindowSeconds);
+        o.QueueProcessingOrder = QueueProcessingOrder.OldestFirst;
+        o.QueueLimit = 0;
+    });
+    options.AddFixedWindowLimiter("auth_refresh", o =>
+    {
+        o.PermitLimit = 50;
+        o.Window = TimeSpan.FromMinutes(1);
+        o.QueueProcessingOrder = QueueProcessingOrder.OldestFirst;
+        o.QueueLimit = 0;
+    });
+});
+
+// Forwarded headers for correct client IP behind reverse proxy
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.XForwardedFor | Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.XForwardedProto;
+    options.KnownIPNetworks.Clear();
+    options.KnownProxies.Clear();
+});
+
 // Authentication: JWT bearer (replaces SimpleJWT). [Authorize] then protects endpoints.
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
     .AddJwtBearer(options =>
@@ -66,6 +169,18 @@ builder.Services.AddAuthorization();
 builder.Services.AddSingleton<IPasswordHasher<User>, DjangoPasswordHasher>(); // Django-compatible hashing
 builder.Services.AddScoped<ITokenService, TokenService>();
 builder.Services.AddScoped<IAuthService, AuthService>();
+
+// Email services
+builder.Services.AddSingleton<IEmailQueue, ChannelEmailQueue>();
+builder.Services.AddHostedService<EmailBackgroundService>();
+if (builder.Environment.IsDevelopment())
+{
+    builder.Services.AddSingleton<IEmailSender, ConsoleEmailSender>();
+}
+else
+{
+    builder.Services.AddSingleton<IEmailSender, SmtpEmailSender>();
+}
 
 // Chat services (rooms, messages, reactions, notifications, profile).
 builder.Services.AddScoped<IRoomAccessService, RoomAccessService>(); // single visibility check
@@ -111,6 +226,8 @@ builder.Services.AddHostedService<ChatRoom.Api.BackgroundServices.UploadCleanupS
 // Background: verify claimed hashes after upload (dedup integrity).
 builder.Services.AddHostedService<ChatRoom.Api.BackgroundServices.FileVerificationService>();
 builder.Services.AddHostedService<ChatRoom.Api.BackgroundServices.CallReconcilerService>();
+// Background: clean up expired email tokens and refresh tokens.
+builder.Services.AddHostedService<ChatRoom.Api.BackgroundServices.AuthCleanupService>();
 
 // The API origin is separate from the object-store CORS policy used by presigned URLs.
 var corsOrigins = builder.Configuration.GetSection("Cors:Origins").Get<string[]>() ?? Array.Empty<string>();
@@ -136,6 +253,9 @@ var app = builder.Build();
 // MIDDLEWARE list; order here is the order requests flow through).
 // ---------------------------------------------------------------------------
 
+// Forwarded headers (must be before authentication/rate limiting)
+app.UseForwardedHeaders();
+
 // 500 handler (innermost safety net). Writes DRF-style { detail } JSON.
 app.UseExceptionHandler(errorApp =>
 {
@@ -157,6 +277,8 @@ if (app.Environment.IsDevelopment())
 }
 
 app.UseCors("AllowFrontend");
+
+app.UseRateLimiter();
 
 app.UseWebSockets();                       // enable raw WebSocket support (Django Channels equivalent)
 app.UseMiddleware<ChatWebSocketMiddleware>(); // handles ws/chat/{slug}/?token=...

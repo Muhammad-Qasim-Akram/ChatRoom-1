@@ -17,6 +17,9 @@ public class User
     public bool IsStaff { get; set; }             // "is_staff"
     public bool IsActive { get; set; } = true;    // "is_active"
     public DateTime DateJoined { get; set; }      // "date_joined"
+    public DateTime? EmailVerifiedAt { get; set; }
+    public string NormalizedUsername { get; set; } = "";
+    public string NormalizedEmail { get; set; } = "";
 
     // Navigation properties mirror Django's related_name values.
     public UserProfile? Profile { get; set; }                                       // related_name='profile'
@@ -26,4 +29,5 @@ public class User
     public ICollection<Notification> Notifications { get; set; } = new List<Notification>();       // recipient, related_name='notifications'
     public ICollection<Notification> SentNotifications { get; set; } = new List<Notification>();  // sender, related_name='sent_notifications'
     public ICollection<RefreshToken> RefreshTokens { get; set; } = new List<RefreshToken>();
+    public ICollection<EmailToken> EmailTokens { get; set; } = new List<EmailToken>();
 }

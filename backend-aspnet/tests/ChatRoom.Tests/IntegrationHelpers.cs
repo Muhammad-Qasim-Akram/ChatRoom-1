@@ -7,7 +7,7 @@ namespace ChatRoom.Tests;
 public static class IntegrationHelpers
 {
     public static async Task<(string token, long userId, string username)> RegisterAndLoginAsync(
-        CustomWebApplicationFactory factory, string username, string email, string password)
+        CustomWebApplicationFactory factory, string username, string email, string password = "MySecret123")
     {
         var client = factory.CreateClient();
 

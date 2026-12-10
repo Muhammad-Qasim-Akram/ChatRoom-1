@@ -410,7 +410,7 @@ public sealed class CallsTests : IAsyncLifetime
 
     private async Task<(string Token, long UserId, string Username)> RegisterAsync(string username) =>
         await IntegrationHelpers.RegisterAndLoginAsync(
-            _factory, username, $"{username}@example.test", "secret1");
+            _factory, username, $"{username}@example.test", "secret123");
 
     private async Task<string> CreateDirectRoomAsync(string token, string memberUsername)
     {

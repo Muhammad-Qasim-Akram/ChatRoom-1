@@ -13,6 +13,8 @@ public class RefreshToken
     public DateTime? RevokedAt { get; set; }     // "revoked_at" (set on revoke/rotate)
     public string? ReplacedByHash { get; set; }  // "replaced_by_hash" (audit link to successor)
     public DateTime CreatedAt { get; set; }      // "created_at"
+    public string? Ip { get; set; }
+    public string? UserAgent { get; set; }
 
     public User User { get; set; } = null!;      // navigation
 }

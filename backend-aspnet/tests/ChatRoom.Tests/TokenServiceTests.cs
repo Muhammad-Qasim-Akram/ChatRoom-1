@@ -31,11 +31,11 @@ public class TokenServiceTests
     {
         var (svc, user) = await SeedAsync();
 
-        var first = await svc.IssueRefreshAsync(user, CancellationToken.None);
+        var first = await svc.IssueRefreshAsync(user, null, null, CancellationToken.None);
         Assert.False(string.IsNullOrEmpty(first.Access));
         Assert.False(string.IsNullOrEmpty(first.Refresh));
 
-        var rotated = await svc.RotateAsync(first.Refresh, CancellationToken.None);
+        var rotated = await svc.RotateAsync(first.Refresh, null, null, CancellationToken.None);
         Assert.NotEqual(first.Refresh, rotated.Refresh); // rotated to a new refresh token
         Assert.False(string.IsNullOrEmpty(rotated.Access));
     }
@@ -45,24 +45,24 @@ public class TokenServiceTests
     {
         var (svc, user) = await SeedAsync();
 
-        var first = await svc.IssueRefreshAsync(user, CancellationToken.None);
-        var rotated = await svc.RotateAsync(first.Refresh, CancellationToken.None); // old now revoked
+        var first = await svc.IssueRefreshAsync(user, null, null, CancellationToken.None);
+        var rotated = await svc.RotateAsync(first.Refresh, null, null, CancellationToken.None); // old now revoked
 
         // Presenting the already-rotated token again => reuse => family revoked.
-        await Assert.ThrowsAsync<UnauthorizedException>(() => svc.RotateAsync(first.Refresh, CancellationToken.None));
+        await Assert.ThrowsAsync<UnauthorizedException>(() => svc.RotateAsync(first.Refresh, null, null, CancellationToken.None));
 
         // The newest token from the same family is now revoked too.
-        await Assert.ThrowsAsync<UnauthorizedException>(() => svc.RotateAsync(rotated.Refresh, CancellationToken.None));
+        await Assert.ThrowsAsync<UnauthorizedException>(() => svc.RotateAsync(rotated.Refresh, null, null, CancellationToken.None));
     }
 
     [Fact]
     public async Task Logout_Revokes_The_Token()
     {
         var (svc, user) = await SeedAsync();
-        var tokens = await svc.IssueRefreshAsync(user, CancellationToken.None);
+        var tokens = await svc.IssueRefreshAsync(user, null, null, CancellationToken.None);
 
         await svc.RevokeAsync(tokens.Refresh, CancellationToken.None);
 
-        await Assert.ThrowsAsync<UnauthorizedException>(() => svc.RotateAsync(tokens.Refresh, CancellationToken.None));
+        await Assert.ThrowsAsync<UnauthorizedException>(() => svc.RotateAsync(tokens.Refresh, null, null, CancellationToken.None));
     }
 }

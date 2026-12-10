@@ -161,6 +161,55 @@ namespace ChatRoom.Api.Migrations
                     b.ToTable("call_usage", (string)null);
                 });
 
+            modelBuilder.Entity("ChatRoom.Api.Data.Entities.EmailToken", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<int>("Attempts")
+                        .HasColumnType("integer")
+                        .HasColumnName("attempts");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<DateTime>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("expires_at");
+
+                    b.Property<int>("Purpose")
+                        .HasColumnType("integer")
+                        .HasColumnName("purpose");
+
+                    b.Property<string>("TokenHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("token_hash");
+
+                    b.Property<DateTime?>("UsedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("used_at");
+
+                    b.Property<long>("UserId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("user_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("TokenHash")
+                        .IsUnique();
+
+                    b.HasIndex("UserId", "Purpose");
+
+                    b.ToTable("email_tokens", (string)null);
+                });
+
             modelBuilder.Entity("ChatRoom.Api.Data.Entities.FileUpload", b =>
                 {
                     b.Property<long>("Id")
@@ -449,6 +498,11 @@ namespace ChatRoom.Api.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("family_id");
 
+                    b.Property<string>("Ip")
+                        .HasMaxLength(45)
+                        .HasColumnType("character varying(45)")
+                        .HasColumnName("ip");
+
                     b.Property<string>("ReplacedByHash")
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)")
@@ -464,6 +518,11 @@ namespace ChatRoom.Api.Migrations
                         .HasColumnType("character varying(64)")
                         .HasColumnName("token_hash");
 
+                    b.Property<string>("UserAgent")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)")
+                        .HasColumnName("user_agent");
+
                     b.Property<long>("UserId")
                         .HasColumnType("bigint")
                         .HasColumnName("user_id");
@@ -475,7 +534,7 @@ namespace ChatRoom.Api.Migrations
                     b.HasIndex("TokenHash")
                         .IsUnique();
 
-                    b.HasIndex("UserId");
+                    b.HasIndex("UserId", "Ip");
 
                     b.ToTable("refresh_tokens", (string)null);
                 });
@@ -620,6 +679,10 @@ namespace ChatRoom.Api.Migrations
                         .HasColumnType("character varying(254)")
                         .HasColumnName("email");
 
+                    b.Property<DateTime?>("EmailVerifiedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("email_verified_at");
+
                     b.Property<string>("FirstName")
                         .IsRequired()
                         .HasMaxLength(150)
@@ -648,6 +711,18 @@ namespace ChatRoom.Api.Migrations
                         .HasColumnType("character varying(150)")
                         .HasColumnName("last_name");
 
+                    b.Property<string>("NormalizedEmail")
+                        .IsRequired()
+                        .HasMaxLength(254)
+                        .HasColumnType("character varying(254)")
+                        .HasColumnName("normalized_email");
+
+                    b.Property<string>("NormalizedUsername")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)")
+                        .HasColumnName("normalized_username");
+
                     b.Property<string>("Password")
                         .IsRequired()
                         .HasMaxLength(128)
@@ -661,6 +736,14 @@ namespace ChatRoom.Api.Migrations
                         .HasColumnName("username");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("NormalizedEmail")
+                        .IsUnique()
+                        .HasDatabaseName("IX_auth_user_normalized_email");
+
+                    b.HasIndex("NormalizedUsername")
+                        .IsUnique()
+                        .HasDatabaseName("IX_auth_user_normalized_username");
 
                     b.HasIndex("Username")
                         .IsUnique();
@@ -766,6 +849,17 @@ namespace ChatRoom.Api.Migrations
                 {
                     b.HasOne("ChatRoom.Api.Data.Entities.User", "User")
                         .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("User");
+                });
+
+            modelBuilder.Entity("ChatRoom.Api.Data.Entities.EmailToken", b =>
+                {
+                    b.HasOne("ChatRoom.Api.Data.Entities.User", "User")
+                        .WithMany("EmailTokens")
                         .HasForeignKey("UserId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
@@ -950,6 +1044,8 @@ namespace ChatRoom.Api.Migrations
 
             modelBuilder.Entity("ChatRoom.Api.Data.Entities.User", b =>
                 {
+                    b.Navigation("EmailTokens");
+
                     b.Navigation("Messages");
 
                     b.Navigation("Notifications");

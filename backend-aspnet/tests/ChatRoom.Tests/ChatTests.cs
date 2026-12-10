@@ -24,14 +24,14 @@ public class ChatTests : IAsyncLifetime
     private async Task<string> LoginToken(string username)
     {
         var client = _factory.CreateClient();
-        var res = await client.PostAsJsonAsync("/api/auth/login/", new { username, password = "secret1" });
+        var res = await client.PostAsJsonAsync("/api/auth/login/", new { username, password = "secret123" });
         return (await res.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("access").GetString()!;
     }
 
     [Fact]
     public async Task CreateRoom_Slugifies_Name_And_Counts_Members()
     {
-        await IntegrationHelpers.RegisterAndLoginAsync(_factory, "alice", "a@x.com", "secret1");
+        await IntegrationHelpers.RegisterAndLoginAsync(_factory, "alice", "a@x.com", "secret123");
         var client = await AuthedClientAsync("alice");
 
         var res = await client.PostAsJsonAsync("/api/chat/rooms/", new { name = "My Room!" });
@@ -46,7 +46,7 @@ public class ChatTests : IAsyncLifetime
     [Fact]
     public async Task ListRooms_Returns_Array()
     {
-        await IntegrationHelpers.RegisterAndLoginAsync(_factory, "alice", "a@x.com", "secret1");
+        await IntegrationHelpers.RegisterAndLoginAsync(_factory, "alice", "a@x.com", "secret123");
         var client = await AuthedClientAsync("alice");
         await client.PostAsJsonAsync("/api/chat/rooms/", new { name = "General" });
 
@@ -59,7 +59,7 @@ public class ChatTests : IAsyncLifetime
     [Fact]
     public async Task JoinRoom_Returns_Joined_Message()
     {
-        await IntegrationHelpers.RegisterAndLoginAsync(_factory, "alice", "a@x.com", "secret1");
+        await IntegrationHelpers.RegisterAndLoginAsync(_factory, "alice", "a@x.com", "secret123");
         var client = await AuthedClientAsync("alice");
 
         var res = await client.PostAsync("/api/chat/rooms/general/join/", null);
@@ -75,7 +75,7 @@ public class ChatTests : IAsyncLifetime
     [Fact]
     public async Task RoomDetail_Returns_RecentMessages_And_Message_History_Paginates()
     {
-        var (_, userId, _) = await IntegrationHelpers.RegisterAndLoginAsync(_factory, "alice", "a@x.com", "secret1");
+        var (_, userId, _) = await IntegrationHelpers.RegisterAndLoginAsync(_factory, "alice", "a@x.com", "secret123");
         var client = await AuthedClientAsync("alice");
         var room = await (await client.PostAsJsonAsync("/api/chat/rooms/", new { name = "General" }))
             .Content.ReadFromJsonAsync<JsonElement>();
@@ -97,7 +97,7 @@ public class ChatTests : IAsyncLifetime
     [Fact]
     public async Task React_Toggles_201_Then_200()
     {
-        var (_, userId, _) = await IntegrationHelpers.RegisterAndLoginAsync(_factory, "alice", "a@x.com", "secret1");
+        var (_, userId, _) = await IntegrationHelpers.RegisterAndLoginAsync(_factory, "alice", "a@x.com", "secret123");
         var client = await AuthedClientAsync("alice");
         var room = await (await client.PostAsJsonAsync("/api/chat/rooms/", new { name = "General" }))
             .Content.ReadFromJsonAsync<JsonElement>();
@@ -114,7 +114,7 @@ public class ChatTests : IAsyncLifetime
     [Fact]
     public async Task React_Without_Emoji_Returns_400_Error()
     {
-        var (_, userId, _) = await IntegrationHelpers.RegisterAndLoginAsync(_factory, "alice", "a@x.com", "secret1");
+        var (_, userId, _) = await IntegrationHelpers.RegisterAndLoginAsync(_factory, "alice", "a@x.com", "secret123");
         var client = await AuthedClientAsync("alice");
         var room = await (await client.PostAsJsonAsync("/api/chat/rooms/", new { name = "General" }))
             .Content.ReadFromJsonAsync<JsonElement>();
@@ -128,7 +128,7 @@ public class ChatTests : IAsyncLifetime
     [Fact]
     public async Task Notifications_Unread_Count_Read_And_List()
     {
-        var (_, userId, _) = await IntegrationHelpers.RegisterAndLoginAsync(_factory, "alice", "a@x.com", "secret1");
+        var (_, userId, _) = await IntegrationHelpers.RegisterAndLoginAsync(_factory, "alice", "a@x.com", "secret123");
         var client = await AuthedClientAsync("alice");
 
         using (var db = _factory.CreateContext())
@@ -157,8 +157,8 @@ public class ChatTests : IAsyncLifetime
     [Fact]
     public async Task Profile_Update_Other_User_Forbidden_Then_Own_Allowed()
     {
-        await IntegrationHelpers.RegisterAndLoginAsync(_factory, "alice", "a@x.com", "secret1");
-        await IntegrationHelpers.RegisterAndLoginAsync(_factory, "bob", "b@x.com", "secret1");
+        await IntegrationHelpers.RegisterAndLoginAsync(_factory, "alice", "a@x.com", "secret123");
+        await IntegrationHelpers.RegisterAndLoginAsync(_factory, "bob", "b@x.com", "secret123");
         var client = await AuthedClientAsync("alice");
 
         var forbidden = await client.PutAsJsonAsync("/api/chat/profile/bob/", new { bio = "hack", avatar_url = "" });

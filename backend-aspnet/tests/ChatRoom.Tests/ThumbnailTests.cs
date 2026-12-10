@@ -32,7 +32,7 @@ public class ThumbnailTests : IAsyncLifetime
 
     private async Task<(HttpClient client, long userId, long roomId)> SetupAsync(string type = "public")
     {
-        var (token, userId, _) = await IntegrationHelpers.RegisterAndLoginAsync(_factory, "alice", "a@x.com", "secret1");
+        var (token, userId, _) = await IntegrationHelpers.RegisterAndLoginAsync(_factory, "alice", "a@x.com", "secret123");
         var c = _factory.CreateClient();
         c.DefaultRequestHeaders.Authorization = new("Bearer", token);
         var room = await (await c.PostAsJsonAsync("/api/chat/rooms/", new { name = "G", type })).Content.ReadFromJsonAsync<JsonElement>();
@@ -114,7 +114,7 @@ public class ThumbnailTests : IAsyncLifetime
         }
 
         // Non-member.
-        var (carolTok, _, _) = await IntegrationHelpers.RegisterAndLoginAsync(_factory, "carol", "c@x.com", "secret1");
+        var (carolTok, _, _) = await IntegrationHelpers.RegisterAndLoginAsync(_factory, "carol", "c@x.com", "secret123");
         var carol = _factory.CreateClient();
         carol.DefaultRequestHeaders.Authorization = new("Bearer", carolTok);
         var carolThumb = await carol.GetAsync($"/api/files/{attachmentId}/thumbnail");

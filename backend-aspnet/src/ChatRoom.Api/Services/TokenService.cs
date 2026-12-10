@@ -14,8 +14,8 @@ namespace ChatRoom.Api.Services;
 public interface ITokenService
 {
     string CreateAccessToken(User user);
-    Task<TokenResponse> IssueRefreshAsync(User user, CancellationToken ct);
-    Task<TokenResponse> RotateAsync(string refreshToken, CancellationToken ct);
+    Task<TokenResponse> IssueRefreshAsync(User user, string? clientIp, string? userAgent, CancellationToken ct);
+    Task<TokenResponse> RotateAsync(string refreshToken, string? clientIp, string? userAgent, CancellationToken ct);
     Task RevokeAsync(string refreshToken, CancellationToken ct);
 }
 
@@ -58,15 +58,15 @@ public class TokenService : ITokenService
         return new JwtSecurityTokenHandler().WriteToken(token);
     }
 
-    public async Task<TokenResponse> IssueRefreshAsync(User user, CancellationToken ct)
+    public async Task<TokenResponse> IssueRefreshAsync(User user, string? clientIp, string? userAgent, CancellationToken ct)
     {
-        var (rawToken, entity) = CreateRefreshEntity(user, familyId: Guid.NewGuid());
+        var (rawToken, entity) = CreateRefreshEntity(user, familyId: Guid.NewGuid(), clientIp, userAgent);
         _db.RefreshTokens.Add(entity);
         await _db.SaveChangesAsync(ct);
         return new TokenResponse { Access = CreateAccessToken(user), Refresh = rawToken };
     }
 
-    public async Task<TokenResponse> RotateAsync(string refreshToken, CancellationToken ct)
+    public async Task<TokenResponse> RotateAsync(string refreshToken, string? clientIp, string? userAgent, CancellationToken ct)
     {
         var hash = HashToken(refreshToken);
         var stored = await _db.RefreshTokens.FirstOrDefaultAsync(t => t.TokenHash == hash, ct);
@@ -90,7 +90,7 @@ public class TokenService : ITokenService
 
         // Rotate: revoke the presented token, link it to its successor, issue a new
         // refresh token in the SAME family.
-        var (rawNew, newEntity) = CreateRefreshEntity(user, stored.FamilyId);
+        var (rawNew, newEntity) = CreateRefreshEntity(user, stored.FamilyId, clientIp, userAgent);
         newEntity.ReplacedByHash = null;
         stored.RevokedAt = DateTime.UtcNow;
         stored.ReplacedByHash = newEntity.TokenHash;
@@ -112,7 +112,7 @@ public class TokenService : ITokenService
         }
     }
 
-    private (string raw, RefreshToken entity) CreateRefreshEntity(User user, Guid familyId)
+    private (string raw, RefreshToken entity) CreateRefreshEntity(User user, Guid familyId, string? clientIp, string? userAgent)
     {
         // 32 random bytes, URL-safe base64. Only the SHA-256 hash is stored.
         var raw = Base64UrlEncoder.Encode(RandomNumberGenerator.GetBytes(32));
@@ -123,6 +123,8 @@ public class TokenService : ITokenService
             FamilyId = familyId,
             ExpiresAt = DateTime.UtcNow.AddDays(_jwt.RefreshDays),
             CreatedAt = DateTime.UtcNow,
+            Ip = clientIp,
+            UserAgent = userAgent,
         };
         return (raw, entity);
     }

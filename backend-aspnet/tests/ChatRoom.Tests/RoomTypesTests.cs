@@ -23,7 +23,7 @@ public class RoomTypesTests : IAsyncLifetime
     }
 
     private async Task<(string token, long userId, string username)> RegAsync(string username)
-        => await IntegrationHelpers.RegisterAndLoginAsync(_factory, username, $"{username}@x.com", "secret1");
+        => await IntegrationHelpers.RegisterAndLoginAsync(_factory, username, $"{username}@x.com", "secret123");
 
     private static string? Str(JsonElement el, string prop) => el.GetProperty(prop).GetString();
 

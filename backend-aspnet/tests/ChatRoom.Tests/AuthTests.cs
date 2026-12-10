@@ -18,8 +18,14 @@ public class AuthTests : IAsyncLifetime
         var client = _factory.CreateClient();
         var res = await client.PostAsJsonAsync("/api/auth/register/", new
         {
-            username = "alice", email = "a@x.com", password = "secret1", password2 = "secret1",
+            username = "alice", email = "a@x.com", password = "MySecret123", password2 = "MySecret123",
         });
+
+        if (res.StatusCode != HttpStatusCode.Created)
+        {
+            var errorBody = await res.Content.ReadAsStringAsync();
+            throw new Exception($"Registration failed with {res.StatusCode}: {errorBody}");
+        }
 
         Assert.Equal(HttpStatusCode.Created, res.StatusCode);
         var body = await res.Content.ReadFromJsonAsync<JsonElement>();
@@ -36,11 +42,11 @@ public class AuthTests : IAsyncLifetime
         var client = _factory.CreateClient();
         await client.PostAsJsonAsync("/api/auth/register/", new
         {
-            username = "dup", email = "d@x.com", password = "secret1", password2 = "secret1",
+            username = "dup", email = "d@x.com", password = "secret123", password2 = "secret123",
         });
         var res = await client.PostAsJsonAsync("/api/auth/register/", new
         {
-            username = "dup", email = "d2@x.com", password = "secret1", password2 = "secret1",
+            username = "dup", email = "d2@x.com", password = "secret123", password2 = "secret123",
         });
 
         Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
@@ -54,7 +60,7 @@ public class AuthTests : IAsyncLifetime
         var client = _factory.CreateClient();
         var res = await client.PostAsJsonAsync("/api/auth/register/", new
         {
-            username = "mismatch", email = "m@x.com", password = "secret1", password2 = "different",
+            username = "mismatch", email = "m@x.com", password = "secret123", password2 = "different",
         });
 
         Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
@@ -68,10 +74,10 @@ public class AuthTests : IAsyncLifetime
         var client = _factory.CreateClient();
         await client.PostAsJsonAsync("/api/auth/register/", new
         {
-            username = "bob", email = "b@x.com", password = "secret1", password2 = "secret1",
+            username = "bob", email = "b@x.com", password = "secret123", password2 = "secret123",
         });
 
-        var res = await client.PostAsJsonAsync("/api/auth/login/", new { username = "bob", password = "secret1" });
+        var res = await client.PostAsJsonAsync("/api/auth/login/", new { username = "bob", password = "secret123" });
 
         Assert.Equal(HttpStatusCode.OK, res.StatusCode);
         var body = await res.Content.ReadFromJsonAsync<JsonElement>();
@@ -85,7 +91,7 @@ public class AuthTests : IAsyncLifetime
         var client = _factory.CreateClient();
         await client.PostAsJsonAsync("/api/auth/register/", new
         {
-            username = "carol", email = "c@x.com", password = "secret1", password2 = "secret1",
+            username = "carol", email = "c@x.com", password = "secret123", password2 = "secret123",
         });
 
         var res = await client.PostAsJsonAsync("/api/auth/login/", new { username = "carol", password = "nope" });
@@ -103,8 +109,8 @@ public class AuthTests : IAsyncLifetime
         var anon = await client.GetAsync("/api/auth/profile/");
         Assert.Equal(HttpStatusCode.Unauthorized, anon.StatusCode); // [Authorize]
 
-        var (_, userId, username) = await IntegrationHelpers.RegisterAndLoginAsync(_factory, "dave", "d@x.com", "secret1");
-        client.DefaultRequestHeaders.Authorization = new("Bearer", (await Login(_factory, "dave", "secret1")));
+        var (_, userId, username) = await IntegrationHelpers.RegisterAndLoginAsync(_factory, "dave", "d@x.com", "secret123");
+        client.DefaultRequestHeaders.Authorization = new("Bearer", (await Login(_factory, "dave", "secret123")));
 
         var res = await client.GetAsync("/api/auth/profile/");
         var body = await res.Content.ReadFromJsonAsync<JsonElement>();

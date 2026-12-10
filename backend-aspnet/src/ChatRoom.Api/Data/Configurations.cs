@@ -29,8 +29,13 @@ public class UserConfiguration : IEntityTypeConfiguration<User>
         b.Property(u => u.IsStaff).HasColumnName("is_staff");
         b.Property(u => u.IsActive).HasColumnName("is_active");
         b.Property(u => u.DateJoined).HasColumnName("date_joined");
+        b.Property(u => u.EmailVerifiedAt).HasColumnName("email_verified_at");
+        b.Property(u => u.NormalizedUsername).HasColumnName("normalized_username").HasMaxLength(150);
+        b.Property(u => u.NormalizedEmail).HasColumnName("normalized_email").HasMaxLength(254);
 
         b.HasIndex(u => u.Username).IsUnique();  // Django unique username
+        b.HasIndex(u => u.NormalizedUsername).IsUnique().HasDatabaseName("IX_auth_user_normalized_username");
+        b.HasIndex(u => u.NormalizedEmail).IsUnique().HasDatabaseName("IX_auth_user_normalized_email");
     }
 }
 
@@ -261,6 +266,8 @@ public class RefreshTokenConfiguration : IEntityTypeConfiguration<RefreshToken>
         b.Property(t => t.RevokedAt).HasColumnName("revoked_at");
         b.Property(t => t.ReplacedByHash).HasColumnName("replaced_by_hash").HasMaxLength(64);
         b.Property(t => t.CreatedAt).HasColumnName("created_at");
+        b.Property(t => t.Ip).HasColumnName("ip").HasMaxLength(45);
+        b.Property(t => t.UserAgent).HasColumnName("user_agent").HasMaxLength(512);
 
         b.HasOne(t => t.User)
             .WithMany(u => u.RefreshTokens)
@@ -269,6 +276,32 @@ public class RefreshTokenConfiguration : IEntityTypeConfiguration<RefreshToken>
 
         b.HasIndex(t => t.TokenHash).IsUnique(); // fast lookup + no duplicates
         b.HasIndex(t => t.FamilyId);             // family revocation lookups
+        b.HasIndex(t => new { t.UserId, t.Ip }); // for device list queries
+    }
+}
+
+public class EmailTokenConfiguration : IEntityTypeConfiguration<EmailToken>
+{
+    public void Configure(EntityTypeBuilder<EmailToken> b)
+    {
+        b.ToTable("email_tokens");
+        b.HasKey(t => t.Id);
+        b.Property(t => t.Id).HasColumnName("id").ValueGeneratedOnAdd();
+        b.Property(t => t.UserId).HasColumnName("user_id");
+        b.Property(t => t.Purpose).HasColumnName("purpose");
+        b.Property(t => t.TokenHash).HasColumnName("token_hash").HasMaxLength(64);
+        b.Property(t => t.ExpiresAt).HasColumnName("expires_at");
+        b.Property(t => t.UsedAt).HasColumnName("used_at");
+        b.Property(t => t.Attempts).HasColumnName("attempts");
+        b.Property(t => t.CreatedAt).HasColumnName("created_at");
+
+        b.HasOne(t => t.User)
+            .WithMany(u => u.EmailTokens)
+            .HasForeignKey(t => t.UserId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        b.HasIndex(t => new { t.UserId, t.Purpose });
+        b.HasIndex(t => t.TokenHash).IsUnique();
     }
 }
 

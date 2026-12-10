@@ -1,0 +1,25 @@
+namespace ChatRoom.Api.Services;
+
+public class AuthOptions
+{
+    public bool RequireVerifiedEmail { get; set; } = true;
+    public string FrontendBaseUrl { get; set; } = "http://localhost:3000";
+
+    // Rate limits (per IP/account per time window)
+    public RateLimitPolicy Login { get; set; } = new() { PermitLimit = 10, WindowSeconds = 60 };
+    public RateLimitPolicy Register { get; set; } = new() { PermitLimit = 5, WindowSeconds = 3600 };
+    public RateLimitPolicy VerifyEmail { get; set; } = new() { PermitLimit = 5, WindowSeconds = 900 };
+    public RateLimitPolicy ResendVerification { get; set; } = new() { PermitLimit = 1, WindowSeconds = 30 };
+    public RateLimitPolicy ResendVerificationHourly { get; set; } = new() { PermitLimit = 5, WindowSeconds = 3600 };
+    public RateLimitPolicy ForgotPassword { get; set; } = new() { PermitLimit = 1, WindowSeconds = 60 };
+    public RateLimitPolicy ForgotPasswordHourly { get; set; } = new() { PermitLimit = 5, WindowSeconds = 3600 };
+    public RateLimitPolicy ResetPassword { get; set; } = new() { PermitLimit = 5, WindowSeconds = 900 };
+    public RateLimitPolicy UsernameAvailable { get; set; } = new() { PermitLimit = 30, WindowSeconds = 60 };
+    public RateLimitPolicy ChangePassword { get; set; } = new() { PermitLimit = 5, WindowSeconds = 900 };
+}
+
+public class RateLimitPolicy
+{
+    public int PermitLimit { get; set; } = 10;
+    public int WindowSeconds { get; set; } = 60;
+}

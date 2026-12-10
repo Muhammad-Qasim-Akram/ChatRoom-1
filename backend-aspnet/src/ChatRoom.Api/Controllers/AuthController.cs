@@ -3,12 +3,10 @@ using ChatRoom.Api.Dtos;
 using ChatRoom.Api.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 
 namespace ChatRoom.Api.Controllers;
 
-// Attribute routing keeps the EXACT same paths as Django:
-//   POST /api/auth/register/ , /login/ , /refresh/ , /logout/ , GET /profile/
-// ASP.NET matches trailing slashes the same as Django, so the SPA needs no change.
 [ApiController]
 [Route("api/auth")]
 public class AuthController : ControllerBase
@@ -16,23 +14,29 @@ public class AuthController : ControllerBase
     private readonly IAuthService _auth;
     public AuthController(IAuthService auth) => _auth = auth;
 
+    private string? GetClientIp() => HttpContext.Connection.RemoteIpAddress?.ToString();
+    private string? GetUserAgent() => Request.Headers.UserAgent.FirstOrDefault();
+
     [HttpPost("register")]
     [AllowAnonymous]
+    [EnableRateLimiting("auth_register")]
     public async Task<IActionResult> Register([FromBody] RegisterRequest request, CancellationToken ct)
     {
-        var user = await _auth.RegisterAsync(request, ct);
-        return StatusCode(StatusCodes.Status201Created, user); // DRF CreateAPIView -> 201
+        var user = await _auth.RegisterAsync(request, GetClientIp(), GetUserAgent(), ct);
+        return StatusCode(StatusCodes.Status201Created, user);
     }
 
     [HttpPost("login")]
     [AllowAnonymous]
+    [EnableRateLimiting("auth_login")]
     public async Task<ActionResult<TokenResponse>> Login([FromBody] LoginRequest request, CancellationToken ct)
-        => Ok(await _auth.LoginAsync(request, ct));
+        => Ok(await _auth.LoginAsync(request, GetClientIp(), GetUserAgent(), ct));
 
     [HttpPost("refresh")]
     [AllowAnonymous]
+    [EnableRateLimiting("auth_refresh")]
     public async Task<ActionResult<TokenResponse>> Refresh([FromBody] RefreshRequest request, CancellationToken ct)
-        => Ok(await _auth.RefreshAsync(request, ct));
+        => Ok(await _auth.RefreshAsync(request, GetClientIp(), GetUserAgent(), ct));
 
     [HttpPost("logout")]
     [AllowAnonymous]
@@ -42,12 +46,76 @@ public class AuthController : ControllerBase
         return Ok(new { message = "logged out" });
     }
 
+    [HttpPost("logout-all")]
+    [Authorize]
+    public async Task<IActionResult> LogoutAll(CancellationToken ct)
+    {
+        var userId = long.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
+        await _auth.LogoutAllAsync(userId, ct);
+        return Ok(new { message = "all sessions logged out" });
+    }
+
     [HttpGet("profile")]
     [Authorize]
     public async Task<ActionResult<UserResponse>> Profile(CancellationToken ct)
     {
-        // The user id comes from the JWT (NameIdentifier claim), set in TokenService.
         var userId = long.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
         return Ok(await _auth.GetProfileAsync(userId, ct));
+    }
+
+    [HttpPost("verify-email")]
+    [AllowAnonymous]
+    [EnableRateLimiting("auth_verify_email")]
+    public async Task<IActionResult> VerifyEmail([FromBody] VerifyEmailRequest request, CancellationToken ct)
+    {
+        await _auth.VerifyEmailAsync(request, ct);
+        return Ok(new { message = "email verified" });
+    }
+
+    [HttpPost("resend-verification")]
+    [AllowAnonymous]
+    [EnableRateLimiting("auth_resend_verification")]
+    public async Task<IActionResult> ResendVerification([FromBody] ResendVerificationRequest request, CancellationToken ct)
+    {
+        await _auth.ResendVerificationAsync(request, ct);
+        return Ok(new { message = "if an account with that email exists and is unverified, a new code has been sent" });
+    }
+
+    [HttpPost("forgot-password")]
+    [AllowAnonymous]
+    [EnableRateLimiting("auth_forgot_password")]
+    public async Task<IActionResult> ForgotPassword([FromBody] ForgotPasswordRequest request, CancellationToken ct)
+    {
+        await _auth.ForgotPasswordAsync(request, ct);
+        // Always return identical response to prevent enumeration
+        return Ok(new { message = "if an account with that email exists, a reset link has been sent" });
+    }
+
+    [HttpPost("reset-password")]
+    [AllowAnonymous]
+    [EnableRateLimiting("auth_reset_password")]
+    public async Task<IActionResult> ResetPassword([FromBody] ResetPasswordRequest request, CancellationToken ct)
+    {
+        await _auth.ResetPasswordAsync(request, ct);
+        return Ok(new { message = "password has been reset" });
+    }
+
+    [HttpPost("change-password")]
+    [Authorize]
+    [EnableRateLimiting("auth_change_password")]
+    public async Task<IActionResult> ChangePassword([FromBody] ChangePasswordRequest request, CancellationToken ct)
+    {
+        var userId = long.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
+        await _auth.ChangePasswordAsync(userId, request, ct);
+        return Ok(new { message = "password has been changed" });
+    }
+
+    [HttpGet("username-available")]
+    [AllowAnonymous]
+    [EnableRateLimiting("auth_username_available")]
+    public async Task<ActionResult<UsernameAvailableResponse>> UsernameAvailable([FromQuery] string u, CancellationToken ct)
+    {
+        var result = await _auth.CheckUsernameAvailableAsync(u, ct);
+        return Ok(result);
     }
 }

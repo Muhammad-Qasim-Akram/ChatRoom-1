@@ -28,7 +28,7 @@ public class FileSharingTests : IAsyncLifetime
     static readonly byte[] MzBytes = { 0x4D, 0x5A, 0x00, 0x00 }; // "MZ" -> executable
 
     private async Task<(string token, long userId, string username)> RegAsync(string username)
-        => await IntegrationHelpers.RegisterAndLoginAsync(_factory, username, $"{username}@x.com", "secret1");
+        => await IntegrationHelpers.RegisterAndLoginAsync(_factory, username, $"{username}@x.com", "secret123");
 
     private async Task<HttpClient> AuthedAsync(string token)
     {
@@ -216,9 +216,9 @@ public class FileSharingTests : IAsyncLifetime
         f.EnsureDb();
         try
         {
-            var (_, userId, _) = await IntegrationHelpers.RegisterAndLoginAsync(f, "alice", "a@x.com", "secret1");
+            var (_, userId, _) = await IntegrationHelpers.RegisterAndLoginAsync(f, "alice", "a@x.com", "secret123");
             var c = f.CreateClient();
-            var token = (await (await c.PostAsJsonAsync("/api/auth/login/", new { username = "alice", password = "secret1" }))
+            var token = (await (await c.PostAsJsonAsync("/api/auth/login/", new { username = "alice", password = "secret123" }))
                 .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("access").GetString()!;
             c.DefaultRequestHeaders.Authorization = new("Bearer", token);
 

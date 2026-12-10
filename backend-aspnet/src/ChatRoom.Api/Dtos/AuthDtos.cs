@@ -2,26 +2,22 @@ using System.ComponentModel.DataAnnotations;
 
 namespace ChatRoom.Api.Dtos;
 
-// DTOs = the ASP.NET equivalent of DRF serializers: they define the exact JSON
-// shape that crosses the API boundary, separate from the EF entities.
-// Property names are PascalCase here; a global snake_case JSON policy (Program.cs)
-// serializes/deserializes them as snake_case to match what Django returned.
-
 public class RegisterRequest
 {
     [Required]
     public string Username { get; set; } = "";
 
     [Required]
-    [EmailAddress]                 // DRF maps User.email to an EmailField
+    [EmailAddress]
     public string Email { get; set; } = "";
 
     [Required]
-    [MinLength(6)]                 // RegisterSerializer: password min_length=6
+    [MinLength(8)]
+    [MaxLength(128)]
     public string Password { get; set; } = "";
 
     [Required]
-    public string Password2 { get; set; } = "";   // "confirm password" field
+    public string Password2 { get; set; } = "";
 }
 
 public class LoginRequest
@@ -36,27 +32,81 @@ public class LoginRequest
 public class RefreshRequest
 {
     [Required]
-    public string Refresh { get; set; } = "";     // JSON field "refresh" (SimpleJWT shape)
+    public string Refresh { get; set; } = "";
 }
 
 public class LogoutRequest
 {
-    public string? Refresh { get; set; }          // optional: revoke a specific refresh token
+    public string? Refresh { get; set; }
 }
 
-// Response body for /login and /refresh: { "access": "...", "refresh": "..." }
-// (snake_case policy keeps these as-is since they are single words.)
+public class VerifyEmailRequest
+{
+    [Required]
+    [EmailAddress]
+    public string Email { get; set; } = "";
+
+    [Required]
+    [RegularExpression(@"^\d{6}$", ErrorMessage = "Code must be a 6-digit number")]
+    public string Code { get; set; } = "";
+}
+
+public class ResendVerificationRequest
+{
+    [Required]
+    [EmailAddress]
+    public string Email { get; set; } = "";
+}
+
+public class ForgotPasswordRequest
+{
+    [Required]
+    [EmailAddress]
+    public string Email { get; set; } = "";
+}
+
+public class ResetPasswordRequest
+{
+    [Required]
+    public string Token { get; set; } = "";
+
+    [Required]
+    [MinLength(8)]
+    [MaxLength(128)]
+    public string NewPassword { get; set; } = "";
+}
+
+public class ChangePasswordRequest
+{
+    [Required]
+    public string CurrentPassword { get; set; } = "";
+
+    [Required]
+    [MinLength(8)]
+    [MaxLength(128)]
+    public string NewPassword { get; set; } = "";
+}
+
+public class LogoutAllRequest
+{
+}
+
+public class UsernameAvailableResponse
+{
+    public bool Available { get; set; }
+}
+
 public class TokenResponse
 {
     public string Access { get; set; } = "";
     public string Refresh { get; set; } = "";
 }
 
-// Response body for /register and /profile: matches Django's UserSerializer.
 public class UserResponse
 {
     public long Id { get; set; }
     public string Username { get; set; } = "";
     public string Email { get; set; } = "";
-    public DateTime DateJoined { get; set; }      // serialized as "date_joined"
+    public DateTime DateJoined { get; set; }
+    public DateTime? EmailVerifiedAt { get; set; }
 }
