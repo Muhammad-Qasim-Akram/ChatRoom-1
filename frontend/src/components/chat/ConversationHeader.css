@@ -416,3 +416,57 @@
 .selected-member-tag button:hover {
   opacity: 1;
 }
+
+/* Name toggle for 2-member rooms */
+.name-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-top: var(--space-1);
+  cursor: pointer;
+  font-size: 11px;
+  color: var(--color-text-secondary);
+  user-select: none;
+}
+
+.name-toggle input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.toggle-slider {
+  position: relative;
+  width: 36px;
+  height: 20px;
+  background: var(--color-border);
+  border-radius: 10px;
+  transition: background-color 0.2s;
+}
+
+.toggle-slider::before {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  background: white;
+  border-radius: 50%;
+  box-shadow: 0 1px 3px rgba(0,0,0,0.2);
+  transition: transform 0.2s;
+}
+
+.name-toggle input:checked + .toggle-slider {
+  background: var(--color-primary);
+}
+
+.name-toggle input:checked + .toggle-slider::before {
+  transform: translateX(16px);
+}
+
+.toggle-label {
+  font-size: 11px;
+  color: var(--color-text-secondary);
+}

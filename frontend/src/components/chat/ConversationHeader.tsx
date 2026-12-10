@@ -220,8 +220,21 @@ export function ConversationHeader({ room, connected, statusText, onBack, curren
             <AvatarIcon size={24} className="avatar-icon" />
           </div>
           <div className="room-name-wrap">
-            <span className="room-name">{room?.name || 'Conversation'}</span>
-            <span className="room-type">{isDirect ? 'Direct message' : (room?.type === 'private' ? 'Private room' : 'Public room')}</span>
+            <span className="room-name">{displayName}</span>
+            {isTwoMemberRoom && (
+              <label className="name-toggle">
+                <input
+                  type="checkbox"
+                  checked={showOtherUserName}
+                  onChange={(e) => setShowOtherUserName(e.target.checked)}
+                />
+                <span className="toggle-slider"></span>
+                <span className="toggle-label">Show contact name</span>
+              </label>
+            )}
+            <span className="room-type">
+              {isDirect ? 'Direct message' : (room?.type === 'private' ? 'Private room' : 'Public room')}
+            </span>
           </div>
         </div>
       </div>
@@ -231,21 +244,21 @@ export function ConversationHeader({ room, connected, statusText, onBack, curren
         <span className="status-text">{statusText}</span>
       </div>
 
-      {isDirect && callState === 'idle' && userConnected && (
+      {canCall && callState === 'idle' && userConnected && (
         <div className="header-actions call-buttons">
           <button
             className="call-btn audio"
             onClick={() => handleStartCall('audio')}
-            title="Start audio call"
-            aria-label="Start audio call"
+            title={isGroupCall ? 'Start group audio call' : 'Start audio call'}
+            aria-label={isGroupCall ? 'Start group audio call' : 'Start audio call'}
           >
             <Phone size={18} />
           </button>
           <button
             className="call-btn video"
             onClick={() => handleStartCall('video')}
-            title="Start video call"
-            aria-label="Start video call"
+            title={isGroupCall ? 'Start group video call' : 'Start video call'}
+            aria-label={isGroupCall ? 'Start group video call' : 'Start video call'}
           >
             <Video size={18} />
           </button>
@@ -264,7 +277,7 @@ export function ConversationHeader({ room, connected, statusText, onBack, curren
         </div>
       )}
 
-      {isPrivateOrPublic && room && !showAddMembers && isCreator && (
+      {isPrivate && room && !showAddMembers && isCreator && (
         <div className="header-actions add-members-btn">
           <button className="call-btn secondary" onClick={() => setShowAddMembers(true)}>
             <UserPlus size={18} /> Add members
