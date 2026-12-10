@@ -10,7 +10,8 @@ import {
   getNotifications,
   searchUsers,
 } from '../api/chat';
-import type { RoomDto, NotificationDto, UserSearchResultDto } from '../types';
+import { useUserRealtime } from '../context/UserRealtimeContext';
+import type { RoomDto, NotificationDto, UserSearchResultDto, UserNotification } from '../types';
 import './RoomsPage.css';
 
 export default function RoomsPage() {
@@ -26,6 +27,7 @@ export default function RoomsPage() {
   const [unreadCount, setUnreadCount] = useState<number>(0);
   const [notifications, setNotifications] = useState<NotificationDto[]>([]);
   const [showNotifs, setShowNotifs] = useState<boolean>(false);
+  const { frames } = useUserRealtime();
 
   const navigate = useNavigate();
 
@@ -33,6 +35,29 @@ export default function RoomsPage() {
     fetchRooms();
     fetchUnreadCount();
   }, []);
+
+  // Listen for real-time notifications
+  useEffect(() => {
+    const notificationFrames = frames.filter((f): f is UserNotification => f.type === 'notification');
+    if (notificationFrames.length > 0) {
+      const latest = notificationFrames[notificationFrames.length - 1];
+      // Add to notifications list
+      setNotifications((prev) => [
+        {
+          id: latest.notification.id,
+          sender_username: latest.notification.sender_username,
+          notif_type: latest.notification.notif_type,
+          preview: latest.notification.preview,
+          room_slug: latest.notification.room_slug,
+          is_read: latest.notification.is_read,
+          created_at: latest.notification.created_at,
+        },
+        ...prev,
+      ]);
+      // Increment unread count
+      setUnreadCount((prev) => prev + 1);
+    }
+  }, [frames]);
 
   // Live member search (min 2 chars). Backend excludes the caller and caps at 10.
   useEffect(() => {
@@ -240,7 +265,7 @@ export default function RoomsPage() {
                 type="text"
                 value={memberQuery}
                 onChange={e => setMemberQuery(e.target.value)}
-                placeholder="Add members by username"
+                placeholder="Add members by username or email"
               />
               {memberResults.length > 0 && (
                 <div className="member-search-results">

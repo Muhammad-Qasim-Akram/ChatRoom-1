@@ -29,6 +29,8 @@ export interface ServerMessage {
   timestamp: string; // Django text format "YYYY-MM-DD HH:MM:SS+00:00"
   client_message_id: string | null;
   attachments: AttachmentDto[];
+  message_type?: "text" | "call_log";
+  call_id?: string | null;
 }
 
 export interface ServerReaction {

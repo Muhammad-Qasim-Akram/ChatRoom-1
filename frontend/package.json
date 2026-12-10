@@ -3,8 +3,10 @@
   "version": "1.0.0",
   "private": true,
   "dependencies": {
+    "@livekit/components-react": "2.9.26",
     "axios": "^1.6.0",
     "hash-wasm": "^4.13.0",
+    "livekit-client": "2.26.2",
     "lucide-react": "^1.86.0",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
@@ -30,12 +32,12 @@
   },
   "devDependencies": {
     "@types/node": "22.10.0",
-    "@types/react": "18.2.0",
-    "@types/react-dom": "18.2.0",
+    "@types/react": "18.3.27",
+    "@types/react-dom": "18.3.7",
     "@typescript-eslint/eslint-plugin": "5.62.0",
     "@typescript-eslint/parser": "5.62.0",
     "cross-env": "7.0.3",
     "eslint": "8.57.1",
-    "typescript": "4.9.5"
+    "typescript": "5.9.3"
   }
 }

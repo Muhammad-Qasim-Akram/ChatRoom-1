@@ -1,6 +1,5 @@
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
 using ChatRoom.Api.Data;
 using ChatRoom.Api.Data.Entities;
 using ChatRoom.Api.BackgroundServices;
@@ -22,9 +21,7 @@ namespace ChatRoom.Tests;
 // behaviour matches production). The in-memory SQLite tests cannot exercise
 // row locking, so the concurrency invariants are only proven here.
 //
-// Connection string resolution (no secrets in code):
-//   1) env TestPostgres__ConnectionString, else
-//   2) the API's user-secrets file (UserSecretsId "chatroom-api-local").
+// Connection strings are supplied through the explicit environment variable only.
 // The Database name is always rewritten to "chatroom_test".
 public class PostgresConcurrencyTests : IAsyncLifetime
 {
@@ -80,7 +77,7 @@ public class PostgresConcurrencyTests : IAsyncLifetime
     {
         var baseConn = ResolveConnectionString()
             ?? throw new InvalidOperationException(
-                "No PostgreSQL connection string. Set TestPostgres__ConnectionString or configure user-secrets 'chatroom-api-local'.");
+                "No PostgreSQL connection string. Set TestPostgres__ConnectionString to a restored test database.");
         var b = new NpgsqlConnectionStringBuilder(baseConn);
         _master = new NpgsqlConnectionStringBuilder(baseConn) { Database = "postgres" }.ConnectionString;
         b.Database = DbName;
@@ -135,18 +132,7 @@ public class PostgresConcurrencyTests : IAsyncLifetime
     }
 
     private static string? ResolveConnectionString()
-    {
-        var fromEnv = Environment.GetEnvironmentVariable("TestPostgres__ConnectionString");
-        if (!string.IsNullOrWhiteSpace(fromEnv)) return fromEnv;
-
-        var secrets = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "Microsoft", "UserSecrets", "chatroom-api-local", "secrets.json");
-        if (!File.Exists(secrets)) return null;
-        using var doc = JsonDocument.Parse(File.ReadAllText(secrets));
-        return doc.RootElement.TryGetProperty("ConnectionStrings:Default", out var cs)
-            ? cs.GetString() : null;
-    }
+        => Environment.GetEnvironmentVariable("TestPostgres__ConnectionString");
 
     // One stored_files row (ref_count = 1) + one message + one attachment pointing at it.
     private async Task<(long FileId, long MessageId)> SeedFileWithAttachmentAsync(AppDbContext db, string sha, long size)
@@ -268,6 +254,7 @@ public class PostgresConcurrencyTests : IAsyncLifetime
             await db.SaveChangesAsync();
             fileId = file.Id;
         }
+
         _storage.PutObject(key, data);
 
         var dedupApp = "dedup-lock-" + Guid.NewGuid().ToString("N");
@@ -324,5 +311,81 @@ public class PostgresConcurrencyTests : IAsyncLifetime
         Assert.Equal(0, surviving!.RefCount);
         Assert.Null(surviving.ZeroSince);
         Assert.True(_storage.HasObject(key));
+    }
+
+    [Fact]
+    public async Task ConcurrentDirectCallStarts_MergeIntoOneCall()
+    {
+        long secondUserId;
+        long directRoomId;
+        await using (var setup = NewContext())
+        {
+            var secondUser = new User
+            {
+                Username = "race_call_user",
+                Email = "race-call@x.com",
+                Password = "x",
+                IsActive = true,
+                DateJoined = DateTime.UtcNow,
+            };
+            setup.Users.Add(secondUser);
+            await setup.SaveChangesAsync();
+            secondUserId = secondUser.Id;
+
+            var directRoom = new Room
+            {
+                Name = $"direct-{_userId}-{secondUserId}",
+                Slug = $"direct-{_userId}-{secondUserId}",
+                RoomType = RoomTypes.Direct,
+                PairKey = $"{Math.Min(_userId, secondUserId)}:{Math.Max(_userId, secondUserId)}",
+                CreatedAt = DateTime.UtcNow,
+                CreatedBy = _userId,
+            };
+            var firstUser = await setup.Users.FirstAsync(user => user.Id == _userId);
+            directRoom.Members.Add(firstUser);
+            directRoom.Members.Add(secondUser);
+            setup.Rooms.Add(directRoom);
+            await setup.SaveChangesAsync();
+            directRoomId = directRoom.Id;
+        }
+
+        var users = new WebSocketUserConnectionManager();
+        var roomConnections = new WebSocketRoomConnectionManager();
+        var provider = new FakeCallProvider();
+        var rateLimiter = new InMemoryCallInviteRateLimiter();
+        var options = Options.Create(new CallsOptions());
+        var liveKit = Options.Create(new LiveKitOptions());
+
+        async Task<ChatRoom.Api.Dtos.CallDto> StartAsAsync(long userId)
+        {
+            await using var db = NewContext();
+            var service = new CallsService(
+                db,
+                new RoomAccessService(db),
+                roomConnections,
+                users,
+                provider,
+                rateLimiter,
+                options,
+                liveKit,
+                NullLogger<CallsService>.Instance);
+            var slug = await db.Rooms.Where(room => room.Id == directRoomId)
+                .Select(room => room.Slug).SingleAsync();
+            return await service.StartAsync(userId, new StartCallRequest
+            {
+                RoomSlug = slug,
+                Type = "video",
+            }, CancellationToken.None);
+        }
+
+        var outcomes = await Task.WhenAll(
+            Task.Run(() => StartAsAsync(_userId)),
+            Task.Run(() => StartAsAsync(secondUserId)));
+
+        Assert.Equal(outcomes[0].Id, outcomes[1].Id);
+        await using var verify = NewContext();
+        Assert.Equal(1, await verify.Calls.CountAsync(call =>
+            call.RoomId == directRoomId &&
+            (call.Status == CallStatuses.Ringing || call.Status == CallStatuses.Active)));
     }
 }

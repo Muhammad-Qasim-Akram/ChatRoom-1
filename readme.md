@@ -197,6 +197,16 @@ wss://<railway-domain>/ws/chat/<room-slug>/?token=<access-token>
 
 ---
 
+## 📞 Calls & Voice Notes: Limits
+
+Calls and voice notes are being introduced in phases. Calls ring only while the site is open and the user's realtime connection is active; push notifications are not available. Calls are not end-to-end encrypted. Direct and private rooms are enabled by default; calls in public rooms remain disabled unless explicitly approved.
+
+LiveKit Cloud Build currently includes 5,000 WebRTC participant-minutes per month and 100 concurrent connections, shared across free projects. ChatRoom's default account-wide safety cap is 5,000 participant-minutes per UTC month and blocks new calls at 80% (4,000 minutes); it protects the shared LiveKit allowance. A separate per-user cap defaults to 600 participant-minutes per month. Provider quotas can change, so verify the LiveKit pricing page before relying on these figures.
+
+Microphone and camera access require HTTPS or `localhost`. Voice notes will be limited to five minutes by default, with the duration configurable.
+
+---
+
 ## 🎯 What This Project Demonstrates
 
 <div align="center">

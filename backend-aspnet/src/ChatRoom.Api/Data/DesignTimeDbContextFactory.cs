@@ -6,8 +6,8 @@ namespace ChatRoom.Api.Data;
 
 // Design-time factory used ONLY by the `dotnet ef` CLI (migrations add/script).
 // At runtime the DbContext is created by DI in Program.cs instead.
-// It reads the connection string from user-secrets / env / appsettings so we
-// never commit a real secret and never hardcode one.
+// It reads only the explicit environment variable to avoid touching user-secrets
+// during migration scaffolding.
 public class DesignTimeDbContextFactory : IDesignTimeDbContextFactory<AppDbContext>
 {
     public AppDbContext CreateDbContext(string[] args)
@@ -15,7 +15,6 @@ public class DesignTimeDbContextFactory : IDesignTimeDbContextFactory<AppDbConte
         var configuration = new ConfigurationBuilder()
             .SetBasePath(Directory.GetCurrentDirectory())
             .AddJsonFile("appsettings.json", optional: false)
-            .AddUserSecrets<DesignTimeDbContextFactory>(optional: true)
             .AddEnvironmentVariables()
             .Build();
 
@@ -23,8 +22,7 @@ public class DesignTimeDbContextFactory : IDesignTimeDbContextFactory<AppDbConte
         if (string.IsNullOrWhiteSpace(connectionString))
         {
             throw new InvalidOperationException(
-                "ConnectionStrings:Default is not set. Set it with 'dotnet user-secrets set \"ConnectionStrings:Default\" \"<your conn>\"' " +
-                "or the environment variable ConnectionStrings__Default.");
+                "ConnectionStrings:Default is not set. Set the environment variable ConnectionStrings__Default.");
         }
 
         var options = new DbContextOptionsBuilder<AppDbContext>()

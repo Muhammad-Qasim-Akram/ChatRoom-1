@@ -2,12 +2,14 @@ import React from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AppShell } from './components/layout/NavigationSidebar';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { UserRealtimeProvider } from './context/UserRealtimeContext';
 import ForgotPasswordPage from './pages/ForgotPasswordPage';
 import LoginPage from './pages/LoginPage';
 import RegisterPage from './pages/RegisterPage';
 import VerifyEmailPage from './pages/VerifyEmailPage';
 import ChatPage from './pages/ChatPage';
 import RoomsPage from './pages/RoomsPage';
+const CallSmokePage = React.lazy(() => import('./pages/CallSmokePage'));
 
 function AppRoutes() {
   const { user, loading } = useAuth();
@@ -37,6 +39,16 @@ function AppRoutes() {
         <Route path="/register" element={<Navigate to="/rooms" replace />} />
         <Route path="/rooms" element={<RoomsPage />} />
         <Route path="/rooms/:slug" element={<ChatPage />} />
+        {process.env.NODE_ENV === 'development' && (
+          <Route
+            path="/__call-smoke"
+            element={
+              <React.Suspense fallback={<div className="loading-screen">Loading call smoke harness…</div>}>
+                <CallSmokePage />
+              </React.Suspense>
+            }
+          />
+        )}
         <Route path="*" element={<Navigate to="/rooms" replace />} />
       </Routes>
     </AppShell>
@@ -47,7 +59,9 @@ export default function App() {
   return (
     <AuthProvider>
       <BrowserRouter>
-        <AppRoutes />
+        <UserRealtimeProvider>
+          <AppRoutes />
+        </UserRealtimeProvider>
       </BrowserRouter>
     </AuthProvider>
   );

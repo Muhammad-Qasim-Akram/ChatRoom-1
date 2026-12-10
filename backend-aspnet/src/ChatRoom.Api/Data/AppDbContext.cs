@@ -21,6 +21,9 @@ public class AppDbContext : DbContext
     public DbSet<StoredFile> StoredFiles => Set<StoredFile>();
     public DbSet<MessageAttachment> MessageAttachments => Set<MessageAttachment>();
     public DbSet<FileUpload> FileUploads => Set<FileUpload>();
+    public DbSet<Call> Calls => Set<Call>();
+    public DbSet<CallParticipant> CallParticipants => Set<CallParticipant>();
+    public DbSet<CallUsage> CallUsage => Set<CallUsage>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {

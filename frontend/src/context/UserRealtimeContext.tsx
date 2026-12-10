@@ -1,0 +1,193 @@
+import React, { createContext, useContext, useEffect, useState } from 'react';
+import { useAuth } from './AuthContext';
+import { assertNever } from '../types';
+import type { CallStatus, CallType, UserServerFrame, UserNotification } from '../types';
+
+interface UserRealtimeContextValue {
+  connected: boolean;
+  clientId: string;
+  frames: UserServerFrame[];
+}
+
+const UserRealtimeContext = createContext<UserRealtimeContextValue | null>(null);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+function isCallType(value: unknown): value is CallType {
+  return value === 'audio' || value === 'video';
+}
+
+function isCallStatus(value: unknown): value is CallStatus {
+  return value === 'ringing' ||
+    value === 'active' ||
+    value === 'ended' ||
+    value === 'missed' ||
+    value === 'declined' ||
+    value === 'cancelled' ||
+    value === 'busy';
+}
+
+function decodeFrame(value: unknown): UserServerFrame {
+  if (!isRecord(value) || typeof value.type !== 'string') {
+    throw new Error('Invalid user WebSocket frame.');
+  }
+
+  switch (value.type) {
+    case 'call_ringing':
+      if (typeof value.call_id === 'string' &&
+          typeof value.room_slug === 'string' &&
+          isCallType(value.call_type) &&
+          typeof value.caller_id === 'number' &&
+          typeof value.caller_username === 'string' &&
+          typeof value.expires_at === 'string') {
+        return {
+          type: 'call_ringing',
+          call_id: value.call_id,
+          room_slug: value.room_slug,
+          call_type: value.call_type,
+          caller_id: value.caller_id,
+          caller_username: value.caller_username,
+          expires_at: value.expires_at,
+        };
+      }
+      break;
+    case 'call_answered_elsewhere':
+      if (typeof value.call_id === 'string' && typeof value.answered_by_user_id === 'number') {
+        return {
+          type: 'call_answered_elsewhere',
+          call_id: value.call_id,
+          answered_by_user_id: value.answered_by_user_id,
+        };
+      }
+      break;
+    case 'call_ended':
+      if (typeof value.call_id === 'string' &&
+          typeof value.room_slug === 'string' &&
+          isCallStatus(value.status) &&
+          (value.end_reason === null || typeof value.end_reason === 'string')) {
+        return {
+          type: 'call_ended',
+          call_id: value.call_id,
+          room_slug: value.room_slug,
+          status: value.status,
+          end_reason: value.end_reason,
+        };
+      }
+      break;
+    case 'call_in_progress':
+      if (typeof value.call_id === 'string' &&
+          typeof value.room_slug === 'string' &&
+          isCallType(value.call_type) &&
+          typeof value.participant_count === 'number') {
+        return {
+          type: 'call_in_progress',
+          call_id: value.call_id,
+          room_slug: value.room_slug,
+          call_type: value.call_type,
+          participant_count: value.participant_count,
+        };
+      }
+      break;
+    case 'call_warning':
+      if (typeof value.call_id === 'string' && value.warning === 'duration_limit_5_minutes') {
+        return {
+          type: 'call_warning',
+          call_id: value.call_id,
+          warning: 'duration_limit_5_minutes',
+        };
+      }
+      break;
+    case 'notification':
+      if (isRecord(value.notification) &&
+          typeof value.notification.id === 'number' &&
+          typeof value.notification.sender_username === 'string' &&
+          typeof value.notification.notif_type === 'string' &&
+          typeof value.notification.preview === 'string' &&
+          (value.notification.room_slug === null || typeof value.notification.room_slug === 'string') &&
+          typeof value.notification.is_read === 'boolean' &&
+          typeof value.notification.created_at === 'string') {
+        return {
+          type: 'notification',
+          notification: {
+            id: value.notification.id,
+            sender_username: value.notification.sender_username,
+            notif_type: value.notification.notif_type,
+            preview: value.notification.preview,
+            room_slug: value.notification.room_slug,
+            is_read: value.notification.is_read,
+            created_at: value.notification.created_at,
+          },
+        };
+      }
+      break;
+    default:
+      throw new Error(`Unknown user WebSocket frame type: ${value.type}`);
+  }
+
+  throw new Error(`Malformed user WebSocket frame: ${value.type}`);
+}
+
+function appendFrame(current: UserServerFrame[], frame: UserServerFrame): UserServerFrame[] {
+  switch (frame.type) {
+    case 'call_ringing':
+    case 'call_answered_elsewhere':
+    case 'call_ended':
+    case 'call_in_progress':
+    case 'call_warning':
+    case 'notification':
+      return [...current.slice(-49), frame];
+    default:
+      return assertNever(frame);
+  }
+}
+
+export function UserRealtimeProvider({ children }: { children: React.ReactNode }) {
+  const { accessToken, user, loading } = useAuth();
+  const [connected, setConnected] = useState(false);
+  const [frames, setFrames] = useState<UserServerFrame[]>([]);
+  const [clientId] = useState(() => window.crypto.randomUUID());
+
+  useEffect(() => {
+    if (loading || !user || !accessToken) {
+      setConnected(false);
+      setFrames([]);
+      return;
+    }
+
+    const wsUrl = process.env.REACT_APP_WS_URL || 'ws://localhost:5086';
+    const socket = new WebSocket(
+      `${wsUrl}/ws/user/?token=${encodeURIComponent(accessToken)}&client_id=${encodeURIComponent(clientId)}`
+    );
+
+    socket.onopen = () => setConnected(true);
+    socket.onmessage = (event: MessageEvent<string>) => {
+      try {
+        const frame = decodeFrame(JSON.parse(event.data) as unknown);
+        setFrames((current) => appendFrame(current, frame));
+      } catch (error) {
+        console.error('Could not decode user WebSocket frame.', error);
+      }
+    };
+    socket.onclose = () => setConnected(false);
+    socket.onerror = () => setConnected(false);
+
+    return () => {
+      socket.close();
+      setConnected(false);
+    };
+  }, [accessToken, clientId, loading, user]);
+
+  return (
+    <UserRealtimeContext.Provider value={{ connected, clientId, frames }}>
+      {children}
+    </UserRealtimeContext.Provider>
+  );
+}
+
+export function useUserRealtime() {
+  const context = useContext(UserRealtimeContext);
+  if (!context) throw new Error('useUserRealtime must be used within a UserRealtimeProvider');
+  return context;
+}

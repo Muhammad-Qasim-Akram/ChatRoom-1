@@ -19,6 +19,8 @@ public class RoomDto
 public class RoomDetailDto : RoomDto
 {
     public List<MessageDto> RecentMessages { get; set; } = new(); // "recent_messages" (last 50, ascending)
+    public List<UserSearchResultDto> Members { get; set; } = new(); // "members"
+    public long? CreatedBy { get; set; } // "created_by" - room creator
 }
 
 public class MessageDto
@@ -29,6 +31,8 @@ public class MessageDto
     public string SenderUsername { get; set; } = "";
     public string Content { get; set; } = "";
     public DateTime Timestamp { get; set; }
+    public string MessageType { get; set; } = "text";
+    public Guid? CallId { get; set; }
     public List<MessageReactionDto> Reactions { get; set; } = new();
     public List<AttachmentDto> Attachments { get; set; } = new();
 }
@@ -87,6 +91,7 @@ public class UserSearchResultDto
 {
     public long Id { get; set; }
     public string Username { get; set; } = "";
+    public string Email { get; set; } = "";
 }
 
 public class ReactRequest
