@@ -58,11 +58,8 @@ public class CustomWebApplicationFactory : WebApplicationFactory<Program>
         Environment.SetEnvironmentVariable("Auth__UsernameAvailable__WindowSeconds", "1");
         Environment.SetEnvironmentVariable("Auth__ChangePassword__PermitLimit", "1000");
         Environment.SetEnvironmentVariable("Auth__ChangePassword__WindowSeconds", "1");
-        // Signup options for tests - high limits to disable business logic rate limiting
-        Environment.SetEnvironmentVariable("Signup__MaxRequestsPerEmailPerDay", "1000");
-        Environment.SetEnvironmentVariable("Signup__MaxRequestsPerIpPerDay", "1000");
-        Environment.SetEnvironmentVariable("Signup__ResendCooldownSeconds", "0");
-        Environment.SetEnvironmentVariable("Signup__LinkTtlMinutes", "1000");
+        // NOTE: Signup options are NOT set here - tests must set them before creating the factory
+        // to avoid test pollution. Defaults from appsettings.json will be used if not set.
 
         _connection = new SqliteConnection("DataSource=:memory:");
         _connection.Open();
@@ -122,113 +119,10 @@ public class CustomWebApplicationFactory : WebApplicationFactory<Program>
             Environment.SetEnvironmentVariable("Jwt__Audience", null);
             Environment.SetEnvironmentVariable("Jwt__SigningKey", null);
             Environment.SetEnvironmentVariable("ConnectionStrings__Default", null);
-        }
-    }
-}
-
-// Factory with default signup rate limits for testing rate limiting logic
-public class SignupRateLimitFactory : WebApplicationFactory<Program>
-{
-    private readonly DbConnection _connection;
-    private readonly FakeFileStorage _storage = new();
-    private readonly FakeCallProvider _callProvider = new();
-    private readonly FakeEmailSender _emailSender = new();
-
-    public FakeFileStorage Storage => _storage;
-    public FakeCallProvider CallProvider => _callProvider;
-    public FakeEmailSender EmailSender => _emailSender;
-
-    public SignupRateLimitFactory()
-    {
-        Environment.SetEnvironmentVariable("Jwt__Issuer", "TestIssuer");
-        Environment.SetEnvironmentVariable("Jwt__Audience", "TestAudience");
-        Environment.SetEnvironmentVariable("Jwt__SigningKey", "test_signing_key_1234567890_abcdefghijklmnop");
-        Environment.SetEnvironmentVariable("ConnectionStrings__Default", "Host=localhost;Database=test;Username=test;Password=test");
-        Environment.SetEnvironmentVariable("Auth__RequireVerifiedEmail", "false");
-        Environment.SetEnvironmentVariable("Auth__LegacyRegistrationEnabled", "true");
-        // Disable ASP.NET Core rate limiting middleware (high limits)
-        Environment.SetEnvironmentVariable("Auth__Login__PermitLimit", "1000");
-        Environment.SetEnvironmentVariable("Auth__Login__WindowSeconds", "1");
-        Environment.SetEnvironmentVariable("Auth__Register__PermitLimit", "1000");
-        Environment.SetEnvironmentVariable("Auth__Register__WindowSeconds", "1");
-        Environment.SetEnvironmentVariable("Auth__VerifyEmail__PermitLimit", "1000");
-        Environment.SetEnvironmentVariable("Auth__VerifyEmail__WindowSeconds", "1");
-        Environment.SetEnvironmentVariable("Auth__ResendVerification__PermitLimit", "1000");
-        Environment.SetEnvironmentVariable("Auth__ResendVerification__WindowSeconds", "1");
-        Environment.SetEnvironmentVariable("Auth__ResendVerificationHourly__PermitLimit", "1000");
-        Environment.SetEnvironmentVariable("Auth__ResendVerificationHourly__WindowSeconds", "1");
-        Environment.SetEnvironmentVariable("Auth__ForgotPassword__PermitLimit", "1000");
-        Environment.SetEnvironmentVariable("Auth__ForgotPassword__WindowSeconds", "1");
-        Environment.SetEnvironmentVariable("Auth__ForgotPasswordHourly__PermitLimit", "1000");
-        Environment.SetEnvironmentVariable("Auth__ForgotPasswordHourly__WindowSeconds", "1");
-        Environment.SetEnvironmentVariable("Auth__ResetPassword__PermitLimit", "1000");
-        Environment.SetEnvironmentVariable("Auth__ResetPassword__WindowSeconds", "1");
-        Environment.SetEnvironmentVariable("Auth__UsernameAvailable__PermitLimit", "1000");
-        Environment.SetEnvironmentVariable("Auth__UsernameAvailable__WindowSeconds", "1");
-        Environment.SetEnvironmentVariable("Auth__ChangePassword__PermitLimit", "1000");
-        Environment.SetEnvironmentVariable("Auth__ChangePassword__WindowSeconds", "1");
-        // Use DEFAULT signup options (business logic rate limiting) for testing
-        // Don't override Signup__* - let defaults apply:
-        // MaxRequestsPerEmailPerDay = 4
-        // MaxRequestsPerIpPerDay = 10
-        // ResendCooldownSeconds = 30
-        // LinkTtlMinutes = 30
-
-        _connection = new SqliteConnection("DataSource=:memory:");
-        _connection.Open();
-    }
-
-    protected override void ConfigureWebHost(IWebHostBuilder builder)
-    {
-        builder.UseEnvironment("Testing");
-
-        builder.ConfigureServices(services =>
-        {
-            var toRemove = services.Where(d =>
-                d.ServiceType == typeof(AppDbContext) ||
-                d.ServiceType.FullName?.Contains("DbContextOptions") == true ||
-                d.ServiceType.FullName?.Contains("IDbContextOptionsConfiguration") == true).ToList();
-            foreach (var d in toRemove) services.Remove(d);
-
-            services.AddDbContext<AppDbContext>(o => o.UseSqlite(_connection));
-
-            var storage = services.Where(d => d.ServiceType == typeof(IFileStorage)).ToList();
-            foreach (var d in storage) services.Remove(d);
-            services.AddSingleton<IFileStorage>(_storage);
-
-            var callProvider = services.Where(d => d.ServiceType == typeof(ChatRoom.Api.Services.ICallProvider)).ToList();
-            foreach (var descriptor in callProvider) services.Remove(descriptor);
-            services.AddSingleton<ChatRoom.Api.Services.ICallProvider>(_callProvider);
-
-            var emailSender = services.Where(d => d.ServiceType == typeof(IEmailSender)).ToList();
-            foreach (var d in emailSender) services.Remove(d);
-            services.AddSingleton<IEmailSender>(_emailSender);
-        });
-    }
-
-    public AppDbContext CreateContext()
-    {
-        var scope = Services.CreateScope();
-        return scope.ServiceProvider.GetRequiredService<AppDbContext>();
-    }
-
-    public void EnsureDb()
-    {
-        using var scope = Services.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        db.Database.EnsureCreated();
-    }
-
-    protected override void Dispose(bool disposing)
-    {
-        base.Dispose(disposing);
-        if (disposing)
-        {
-            _connection.Dispose();
-            Environment.SetEnvironmentVariable("Jwt__Issuer", null);
-            Environment.SetEnvironmentVariable("Jwt__Audience", null);
-            Environment.SetEnvironmentVariable("Jwt__SigningKey", null);
-            Environment.SetEnvironmentVariable("ConnectionStrings__Default", null);
+            Environment.SetEnvironmentVariable("Signup__MaxRequestsPerEmailPerDay", null);
+            Environment.SetEnvironmentVariable("Signup__MaxRequestsPerIpPerDay", null);
+            Environment.SetEnvironmentVariable("Signup__ResendCooldownSeconds", null);
+            Environment.SetEnvironmentVariable("Signup__LinkTtlMinutes", null);
         }
     }
 }

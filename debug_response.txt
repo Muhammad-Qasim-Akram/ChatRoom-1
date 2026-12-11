@@ -1,1 +1,3 @@
-{"type":"https://tools.ietf.org/html/rfc9110#section-15.5.1","title":"One or more validation errors occurred.","status":400,"errors":{"Password":["The field Password must be a string or array type with a minimum length of '8'."]},"traceId":"00-d6769f55d823ad1efd95210cc916a517-30bfc976ca8ef5bd-00"}
+Request 3: OK - {"message":"if an account with that email exists, a notice has been sent"}
+Request 5: TooManyRequests - {"error":"signup_limit_reached"}
+Emails after 5th: 0

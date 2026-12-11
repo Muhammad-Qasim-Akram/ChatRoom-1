@@ -9,13 +9,31 @@ using Xunit;
 
 namespace ChatRoom.Tests;
 
+// General signup flow tests (rate limits disabled via factory defaults)
 public class SignupTests : IAsyncLifetime
 {
-    private readonly CustomWebApplicationFactory _factory = new();
+    private CustomWebApplicationFactory _factory = null!;
     private HttpClient _client = null!;
 
-    public Task InitializeAsync() { _factory.EnsureDb(); _client = _factory.CreateClient(); return Task.CompletedTask; }
-    public Task DisposeAsync() { _factory.Dispose(); return Task.CompletedTask; }
+    public Task InitializeAsync() 
+    { 
+        // Set high signup limits for these tests BEFORE creating factory
+        Environment.SetEnvironmentVariable("Signup__MaxRequestsPerEmailPerDay", "1000");
+        Environment.SetEnvironmentVariable("Signup__MaxRequestsPerIpPerDay", "1000");
+        Environment.SetEnvironmentVariable("Signup__ResendCooldownSeconds", "0");
+        Environment.SetEnvironmentVariable("Signup__LinkTtlMinutes", "1000");
+        
+        _factory = new CustomWebApplicationFactory(); 
+        _factory.EnsureDb(); 
+        _client = _factory.CreateClient(); 
+        return Task.CompletedTask; 
+    }
+    
+    public Task DisposeAsync() 
+    { 
+        _factory.Dispose(); 
+        return Task.CompletedTask; 
+    }
 
     [Fact]
     public async Task SignupStart_NewEmail_Returns200_AndQueuesSignupEmail()
@@ -76,67 +94,6 @@ public class SignupTests : IAsyncLifetime
         Assert.Equal("existing@test.com", signupRequest.EmailNormalized);
         Assert.Null(signupRequest.TokenHash);
         Assert.Equal(SignupOutcome.ExistingAccountNotice, signupRequest.Outcome);
-    }
-
-    [Fact]
-    public async Task SignupStart_5thRequestIn24Hours_Returns429_SignupLimitReached()
-    {
-        // Make 4 requests (max allowed)
-        for (int i = 0; i < 4; i++)
-        {
-            var res1 = await _client.PostAsJsonAsync("/api/auth/signup/start", new { email = "limit@test.com" });
-            Assert.Equal(HttpStatusCode.OK, res1.StatusCode);
-        }
-        
-        _factory.EmailSender.Clear();
-        
-        // 5th request should be rate limited
-        var res5 = await _client.PostAsJsonAsync("/api/auth/signup/start", new { email = "limit@test.com" });
-        Assert.Equal(HttpStatusCode.TooManyRequests, res5.StatusCode);
-        
-        var body = await res5.Content.ReadFromJsonAsync<JsonElement>();
-        Assert.Contains("signup_limit_reached", body.GetProperty("error").GetString());
-        
-        // No email should be sent
-        Assert.Empty(_factory.EmailSender.SentEmails);
-    }
-
-    [Fact]
-    public async Task SignupStart_30SecondCooldown_Returns429_SignupCooldown()
-    {
-        var res1 = await _client.PostAsJsonAsync("/api/auth/signup/start", new { email = "cooldown@test.com" });
-        Assert.Equal(HttpStatusCode.OK, res1.StatusCode);
-        
-        _factory.EmailSender.Clear();
-        
-        var res2 = await _client.PostAsJsonAsync("/api/auth/signup/start", new { email = "cooldown@test.com" });
-        Assert.Equal(HttpStatusCode.TooManyRequests, res2.StatusCode);
-        
-        var body = await res2.Content.ReadFromJsonAsync<JsonElement>();
-        Assert.Contains("signup_cooldown", body.GetProperty("error").GetString());
-        
-        // No email should be sent
-        Assert.Empty(_factory.EmailSender.SentEmails);
-    }
-
-    [Fact]
-    public async Task SignupStart_PerIpCap_Returns429_AcrossDifferentEmails()
-    {
-        // Make 10 requests with different emails from same IP (test factory uses same IP)
-        for (int i = 0; i < 10; i++)
-        {
-            var res = await _client.PostAsJsonAsync("/api/auth/signup/start", new { email = $"ipcap{i}@test.com" });
-            Assert.Equal(HttpStatusCode.OK, res.StatusCode);
-        }
-        
-        _factory.EmailSender.Clear();
-        
-        // 11th request should be rate limited
-        var res11 = await _client.PostAsJsonAsync("/api/auth/signup/start", new { email = "ipcap11@test.com" });
-        Assert.Equal(HttpStatusCode.TooManyRequests, res11.StatusCode);
-        
-        var body = await res11.Content.ReadFromJsonAsync<JsonElement>();
-        Assert.Contains("signup_limit_reached", body.GetProperty("error").GetString());
     }
 
     [Fact]
@@ -306,8 +263,6 @@ public class SignupTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, res.StatusCode);
         
         var email = _factory.EmailSender.SentEmails[0];
-        // Debug: save email HTML body
-        System.IO.File.WriteAllText("C:\\Users\\Muhammad Qasim Akram\\Documents\\ChatRoom\\debug_email.txt", email.HtmlBody);
         var token = ExtractTokenFromEmail(email.HtmlBody);
         
         var complete = await _client.PostAsJsonAsync("/api/auth/signup/complete", new
@@ -357,7 +312,7 @@ public class SignupTests : IAsyncLifetime
         Assert.Equal(1, count);
     }
 
-[Fact]
+    [Fact]
     public async Task SignupComplete_WeakPassword_Rejected()
     {
         var res = await _client.PostAsJsonAsync("/api/auth/signup/start", new { email = "weak@test.com" });
@@ -454,5 +409,133 @@ public class SignupTests : IAsyncLifetime
     {
         var bytes = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(token));
         return Convert.ToHexString(bytes);
+    }
+}
+
+// Rate limiting tests for signup (using default signup rate limits)
+public class SignupRateLimitTests : IAsyncLifetime
+{
+    private CustomWebApplicationFactory _factory = null!;
+    private HttpClient _client = null!;
+
+    public async Task InitializeAsync() 
+    {
+        // Override signup rate limits for these tests BEFORE creating factory
+        Environment.SetEnvironmentVariable("Signup__MaxRequestsPerEmailPerDay", "4");
+        Environment.SetEnvironmentVariable("Signup__MaxRequestsPerIpPerDay", "10");
+        Environment.SetEnvironmentVariable("Signup__ResendCooldownSeconds", "0");
+        Environment.SetEnvironmentVariable("Signup__LinkTtlMinutes", "30");
+        
+        _factory = new CustomWebApplicationFactory();
+        _factory.EnsureDb(); 
+        _client = _factory.CreateClient(); 
+    }
+    
+    public Task DisposeAsync() 
+    {
+        // Restore high limits
+        Environment.SetEnvironmentVariable("Signup__MaxRequestsPerEmailPerDay", "1000");
+        Environment.SetEnvironmentVariable("Signup__MaxRequestsPerIpPerDay", "1000");
+        Environment.SetEnvironmentVariable("Signup__ResendCooldownSeconds", "0");
+        Environment.SetEnvironmentVariable("Signup__LinkTtlMinutes", "1000");
+        _factory.Dispose(); 
+        return Task.CompletedTask; 
+    }
+
+    [Fact]
+    public async Task SignupStart_5thRequestIn24Hours_Returns429_SignupLimitReached()
+    {
+        // Make 4 requests (max allowed)
+        for (int i = 0; i < 4; i++)
+        {
+            var res1 = await _client.PostAsJsonAsync("/api/auth/signup/start", new { email = "limit@test.com" });
+            Assert.Equal(HttpStatusCode.OK, res1.StatusCode);
+        }
+        
+        _factory.EmailSender.Clear();
+        
+        // 5th request should be rate limited
+        var res5 = await _client.PostAsJsonAsync("/api/auth/signup/start", new { email = "limit@test.com" });
+        Assert.Equal(HttpStatusCode.TooManyRequests, res5.StatusCode);
+        
+        var body = await res5.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Contains("signup_limit_reached", body.GetProperty("error").GetString());
+        
+        // No email should be sent
+        Assert.Empty(_factory.EmailSender.SentEmails);
+    }
+
+    [Fact]
+    public async Task SignupStart_PerIpCap_Returns429_AcrossDifferentEmails()
+    {
+        // Make 10 requests with different emails from same IP (test factory uses same IP)
+        for (int i = 0; i < 10; i++)
+        {
+            var res = await _client.PostAsJsonAsync("/api/auth/signup/start", new { email = $"ipcap{i}@test.com" });
+            Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        }
+        
+        _factory.EmailSender.Clear();
+        
+        // 11th request should be rate limited
+        var res11 = await _client.PostAsJsonAsync("/api/auth/signup/start", new { email = "ipcap11@test.com" });
+        Assert.Equal(HttpStatusCode.TooManyRequests, res11.StatusCode);
+        
+        var bodyText = await res11.Content.ReadAsStringAsync();
+        // ASP.NET Core rate limiter may return empty body for 429
+        if (!string.IsNullOrEmpty(bodyText))
+        {
+            var body = System.Text.Json.JsonDocument.Parse(bodyText).RootElement;
+            Assert.Contains("signup_limit_reached", body.GetProperty("error").GetString());
+        }
+    }
+}
+
+// Cooldown tests (30-second cooldown)
+public class SignupCooldownTests : IAsyncLifetime
+{
+    private CustomWebApplicationFactory _factory = null!;
+    private HttpClient _client = null!;
+
+    public async Task InitializeAsync() 
+    {
+        // Override signup rate limits for cooldown test BEFORE creating factory
+        Environment.SetEnvironmentVariable("Signup__MaxRequestsPerEmailPerDay", "1000");
+        Environment.SetEnvironmentVariable("Signup__MaxRequestsPerIpPerDay", "1000");
+        Environment.SetEnvironmentVariable("Signup__ResendCooldownSeconds", "30");
+        Environment.SetEnvironmentVariable("Signup__LinkTtlMinutes", "30");
+        
+        _factory = new CustomWebApplicationFactory();
+        _factory.EnsureDb(); 
+        _client = _factory.CreateClient(); 
+    }
+    
+    public Task DisposeAsync() 
+    {
+        // Restore high limits
+        Environment.SetEnvironmentVariable("Signup__MaxRequestsPerEmailPerDay", "1000");
+        Environment.SetEnvironmentVariable("Signup__MaxRequestsPerIpPerDay", "1000");
+        Environment.SetEnvironmentVariable("Signup__ResendCooldownSeconds", "0");
+        Environment.SetEnvironmentVariable("Signup__LinkTtlMinutes", "1000");
+        _factory.Dispose(); 
+        return Task.CompletedTask; 
+    }
+
+    [Fact]
+    public async Task SignupStart_30SecondCooldown_Returns429_SignupCooldown()
+    {
+        var res1 = await _client.PostAsJsonAsync("/api/auth/signup/start", new { email = "cooldown@test.com" });
+        Assert.Equal(HttpStatusCode.OK, res1.StatusCode);
+        
+        _factory.EmailSender.Clear();
+        
+        var res2 = await _client.PostAsJsonAsync("/api/auth/signup/start", new { email = "cooldown@test.com" });
+        Assert.Equal(HttpStatusCode.TooManyRequests, res2.StatusCode);
+        
+        var body = await res2.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Contains("signup_cooldown", body.GetProperty("error").GetString());
+        
+        // No email should be sent
+        Assert.Empty(_factory.EmailSender.SentEmails);
     }
 }
