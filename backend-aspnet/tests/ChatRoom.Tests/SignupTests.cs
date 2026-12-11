@@ -357,7 +357,7 @@ public class SignupTests : IAsyncLifetime
         Assert.Equal(1, count);
     }
 
-    [Fact]
+[Fact]
     public async Task SignupComplete_WeakPassword_Rejected()
     {
         var res = await _client.PostAsJsonAsync("/api/auth/signup/start", new { email = "weak@test.com" });
@@ -373,8 +373,10 @@ public class SignupTests : IAsyncLifetime
             password = "weak" // too short
         });
         Assert.Equal(HttpStatusCode.BadRequest, complete.StatusCode);
-        var body = await complete.Content.ReadFromJsonAsync<JsonElement>();
-        Assert.Contains("password must be at least 8 characters", body.GetProperty("password")[0].GetString());
+        var bodyText = await complete.Content.ReadAsStringAsync();
+        var body = System.Text.Json.JsonDocument.Parse(bodyText).RootElement;
+        // The error comes from DataAnnotations MinLength validation on the DTO
+        Assert.Contains("minimum length", body.GetProperty("errors").GetProperty("Password")[0].GetString());
     }
 
     [Fact]
