@@ -178,14 +178,18 @@ public class SignupTests : IAsyncLifetime
         // First validation
         var val1 = await _client.GetAsync($"/api/auth/signup/validate?token={token}");
         Assert.Equal(HttpStatusCode.OK, val1.StatusCode);
-        var body1 = await val1.Content.ReadFromJsonAsync<JsonElement>();
+        var body1Text = await val1.Content.ReadAsStringAsync();
+        // Debug: output the actual response
+        System.Console.WriteLine($"SignupValidate response: {body1Text}");
+        var body1 = System.Text.Json.JsonDocument.Parse(body1Text).RootElement;
         Assert.True(body1.GetProperty("valid").GetBoolean());
         Assert.Equal("v***@test.com", body1.GetProperty("maskedEmail").GetString());
         
         // Second validation (should still work)
         var val2 = await _client.GetAsync($"/api/auth/signup/validate?token={token}");
         Assert.Equal(HttpStatusCode.OK, val2.StatusCode);
-        var body2 = await val2.Content.ReadFromJsonAsync<JsonElement>();
+        var body2Text = await val2.Content.ReadAsStringAsync();
+        var body2 = System.Text.Json.JsonDocument.Parse(body2Text).RootElement;
         Assert.True(body2.GetProperty("valid").GetBoolean());
         
         // Complete should still work

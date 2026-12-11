@@ -146,7 +146,7 @@ ChatRoom Team";
 <body>
     <div class=""container"">
         <h2>Complete your ChatRoom signup</h2>
-        <p>Someone requested a ChatRoom account for this email address. Click the button below to choose your username and password:</p>
+        <p>Someone requested a ChatRoom account for this email address. Click the button below to choose your username and set up your account:</p>
         <p style=""text-align: center; margin: 24px 0;"">
             <a href=""{signupLink}"" class=""button"">Complete Signup</a>
         </p>
@@ -162,7 +162,7 @@ ChatRoom Team";
 </html>";
         var textBody = $@"Complete your ChatRoom signup
 
-Someone requested a ChatRoom account for this email address. Click the link below to choose your username and password:
+Someone requested a ChatRoom account for this email address. Click the link below to choose your username and set up your account:
 
 {signupLink}
 
