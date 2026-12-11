@@ -10,6 +10,7 @@ public interface IUserConnectionManager
     Task SendToUserAsync(long userId, string json, CancellationToken ct);
     Task SendToUsersAsync(IEnumerable<long> userIds, string json, CancellationToken ct);
     Task SendToUserExceptAsync(long userId, string clientId, string json, CancellationToken ct);
+    Task CloseAllForUserAsync(long userId, CancellationToken ct);
     bool IsConnected(long userId);
 }
 
@@ -84,6 +85,27 @@ public sealed class WebSocketUserConnectionManager : IUserConnectionManager
             {
                 await RemoveAsync(userId, connection, CancellationToken.None);
             }
+        }
+    }
+
+    public async Task CloseAllForUserAsync(long userId, CancellationToken ct)
+    {
+        if (_users.TryGetValue(userId, out var connections))
+        {
+            foreach (var connection in connections.Keys)
+            {
+                try
+                {
+                    if (connection.Socket.State == WebSocketState.Open)
+                        await connection.Socket.CloseAsync(WebSocketCloseStatus.PolicyViolation, "Token revoked", CancellationToken.None);
+                    else if (connection.Socket.State == WebSocketState.CloseReceived)
+                        await connection.Socket.CloseOutputAsync(WebSocketCloseStatus.PolicyViolation, "Token revoked", CancellationToken.None);
+                }
+                catch { }
+            }
+            connections.Clear();
+            ((ICollection<KeyValuePair<long, ConcurrentDictionary<RoomConnection, byte>>>)_users)
+                .Remove(new KeyValuePair<long, ConcurrentDictionary<RoomConnection, byte>>(userId, connections));
         }
     }
 

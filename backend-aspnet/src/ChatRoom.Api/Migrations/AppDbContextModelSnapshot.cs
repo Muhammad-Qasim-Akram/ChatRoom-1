@@ -477,6 +477,40 @@ namespace ChatRoom.Api.Migrations
                     b.ToTable("chat_notification", (string)null);
                 });
 
+            modelBuilder.Entity("ChatRoom.Api.Data.Entities.PasswordResetRequest", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("EmailNormalized")
+                        .IsRequired()
+                        .HasMaxLength(254)
+                        .HasColumnType("character varying(254)")
+                        .HasColumnName("email_normalized");
+
+                    b.Property<string>("Ip")
+                        .IsRequired()
+                        .HasMaxLength(45)
+                        .HasColumnType("character varying(45)")
+                        .HasColumnName("ip");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("EmailNormalized", "CreatedAt");
+
+                    b.HasIndex("Ip", "CreatedAt");
+
+                    b.ToTable("password_reset_requests", (string)null);
+                });
+
             modelBuilder.Entity("ChatRoom.Api.Data.Entities.RefreshToken", b =>
                 {
                     b.Property<long>("Id")
@@ -795,6 +829,12 @@ namespace ChatRoom.Api.Migrations
                         .HasMaxLength(128)
                         .HasColumnType("character varying(128)")
                         .HasColumnName("password");
+
+                    b.Property<int>("TokenVersion")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(1)
+                        .HasColumnName("token_version");
 
                     b.Property<string>("Username")
                         .IsRequired()

@@ -36,6 +36,7 @@ public class UserConfiguration : IEntityTypeConfiguration<User>
         b.Property(u => u.AvatarFileId).HasColumnName("avatar_file_id");
         b.Property(u => u.LastSeenAt).HasColumnName("last_seen_at");
         b.Property(u => u.UsernameChangedAt).HasColumnName("username_changed_at");
+        b.Property(u => u.TokenVersion).HasColumnName("token_version").HasDefaultValue(1);
 
         b.HasIndex(u => u.Username).IsUnique();  // Django unique username
         b.HasIndex(u => u.NormalizedUsername).IsUnique().HasDatabaseName("IX_auth_user_normalized_username");

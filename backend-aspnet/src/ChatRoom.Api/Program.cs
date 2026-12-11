@@ -69,8 +69,14 @@ builder.Services.AddRateLimiter(options =>
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
     options.OnRejected = async (context, token) =>
     {
-        context.HttpContext.Response.Headers["Retry-After"] = "60";
-        await ValueTask.CompletedTask;
+        var window = 60;
+        if (context.Lease.TryGetMetadata("RetryAfter", out object? metadata) && metadata is TimeSpan ts)
+        {
+            window = (int)ts.TotalSeconds;
+        }
+        context.HttpContext.Response.Headers["Retry-After"] = window.ToString();
+        context.HttpContext.Response.ContentType = "application/json";
+        await context.HttpContext.Response.WriteAsJsonAsync(new { error = "rate_limited", retry_after_seconds = window }, token);
     };
 
     // Named policies for auth endpoints (configured via AuthOptions)
@@ -196,6 +202,10 @@ builder.Services.AddSingleton<IPasswordHasher<User>, DjangoPasswordHasher>(); //
 builder.Services.AddScoped<ITokenService, TokenService>();
 builder.Services.AddScoped<IAuthService, AuthService>();
 
+// Token version cache for access token revocation (Fix 4)
+builder.Services.AddMemoryCache();
+builder.Services.AddScoped<ITokenVersionCache, TokenVersionCache>();
+
 // Email services
 builder.Services.AddSingleton<IEmailQueue, ChannelEmailQueue>();
 builder.Services.AddHostedService<EmailBackgroundService>();
@@ -312,6 +322,7 @@ app.UseWebSockets();                       // enable raw WebSocket support (Djan
 app.UseMiddleware<ChatWebSocketMiddleware>(); // handles ws/chat/{slug}/?token=...
 
 app.UseAuthentication(); // must come before UseAuthorization
+app.UseMiddleware<TokenVersionValidationMiddleware>(); // validate token version (Fix 4)
 app.UseAuthorization();
 
 app.MapControllers();

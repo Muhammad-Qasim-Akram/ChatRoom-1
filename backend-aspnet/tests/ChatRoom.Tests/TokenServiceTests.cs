@@ -1,4 +1,5 @@
 using ChatRoom.Api.Data.Entities;
+using ChatRoom.Api.Realtime;
 using ChatRoom.Api.Services;
 using Microsoft.Extensions.Options;
 using Xunit;
@@ -22,7 +23,10 @@ public class TokenServiceTests
         var user = new User { Username = "u", Password = "x", DateJoined = DateTime.UtcNow };
         db.Users.Add(user);
         await db.SaveChangesAsync();
-        var svc = new TokenService(db, Options.Create(Jwt));
+        
+        var userConnections = new WebSocketUserConnectionManager();
+        var roomConnections = new WebSocketRoomConnectionManager();
+        var svc = new TokenService(db, Options.Create(Jwt), userConnections, roomConnections);
         return (svc, user);
     }
 

@@ -522,7 +522,7 @@ public class RoomsService : IRoomsService
         public async Task<List<UserSearchResultDto>> SearchUsersAsync(long userId, string query, CancellationToken ct)
         {
             var q = query?.Trim() ?? "";
-            if (q.Length < 2) return new List<UserSearchResultDto>(); // minimum 2 chars
+            if (q.Length < 1) return new List<UserSearchResultDto>(); // minimum 1 char
 
             // Get candidates (username prefix match, exclude self, max 20 to filter)
             var candidates = await _db.Users.AsNoTracking()
@@ -556,7 +556,7 @@ public class RoomsService : IRoomsService
                 var exactEmailUser = await _db.Users.AsNoTracking()
                     .Include(u => u.Settings)
                     .Include(u => u.Profile)
-                    .FirstOrDefaultAsync(u => u.Id != userId && u.Email.Equals(q, StringComparison.OrdinalIgnoreCase), ct);
+                    .FirstOrDefaultAsync(u => u.Id != userId && u.Email.ToLower() == q.ToLower(), ct);
 
                 if (exactEmailUser is not null && await _privacy.CanFindInSearchAsync(userId, exactEmailUser.Id, q, ct))
                 {
@@ -821,6 +821,7 @@ public class ProfileService : IProfileService
     {
         var p = await _db.UserProfiles.AsNoTracking()
             .Include(p => p.User)
+                .ThenInclude(u => u.Settings)
             .FirstOrDefaultAsync(p => p.User.Username == username, ct);
         return p is null ? null : Map(p, viewerId);
     }
@@ -829,6 +830,7 @@ public class ProfileService : IProfileService
     {
         var p = await _db.UserProfiles.AsNoTracking()
             .Include(p => p.User)
+                .ThenInclude(u => u.Settings)
             .FirstOrDefaultAsync(p => p.UserId == userId, ct);
         return p is null ? null : Map(p, userId);
     }
@@ -1041,7 +1043,7 @@ public class ProfileService : IProfileService
         var user = p.User;
         var isSelf = viewerId == user.Id;
         var settings = user.Settings;
-        var showOnline = settings?.ShowOnline ?? true;
+        var showOnline = isSelf || (settings?.ShowOnline ?? true);
 
         // Build avatar URL from file ID
         string avatarUrl = p.AvatarUrl;
@@ -1058,8 +1060,8 @@ public class ProfileService : IProfileService
             DisplayName = string.IsNullOrEmpty(user.DisplayName) ? user.Username : user.DisplayName,
             Bio = p.Bio,
             AvatarUrl = avatarUrl,
-            IsOnline = showOnline ? p.IsOnline : false,  // Omit if show_online is false
-            LastSeen = showOnline ? p.LastSeen : default, // Omit if show_online is false
+            IsOnline = showOnline ? p.IsOnline : false,  // Omit if show_online is false (but always show for self)
+            LastSeen = showOnline ? p.LastSeen : default, // Omit if show_online is false (but always show for self)
         };
     }
 }

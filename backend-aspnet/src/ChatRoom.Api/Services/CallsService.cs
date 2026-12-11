@@ -92,7 +92,7 @@ public sealed class CallsService : ICallsService
         if (request.Type is not ("audio" or "video"))
             throw new ApiErrorException(StatusCodes.Status400BadRequest, "type must be audio or video");
         if (!TakeInviteAction(userId))
-            throw new ApiErrorException(StatusCodes.Status429TooManyRequests, "Call invite rate limit exceeded");
+            throw new ApiErrorException(StatusCodes.Status429TooManyRequests, "Call invite rate limit exceeded", 60);
 
         var room = await _roomAccess.GetAccessibleRoomBySlugAsync(userId, request.RoomSlug, ct);
         if (room is null)
@@ -287,7 +287,7 @@ public sealed class CallsService : ICallsService
         CancellationToken ct)
     {
         if (!TakeInviteAction(userId))
-            throw new ApiErrorException(StatusCodes.Status429TooManyRequests, "Call invite rate limit exceeded");
+            throw new ApiErrorException(StatusCodes.Status429TooManyRequests, "Call invite rate limit exceeded", 60);
 
         var call = await GetCallAsync(callId, ct);
         EnsureHost(call, userId);
@@ -870,9 +870,17 @@ public sealed class CallsService : ICallsService
         var userThreshold = _options.PerUserMonthlyParticipantMinutes * _options.UsageGatePercent / 100m;
         var globalThreshold = _options.GlobalMonthlyParticipantMinutes * _options.UsageGatePercent / 100m;
         if (perUserStored + activeUserMinutes >= userThreshold)
-            throw new ApiErrorException(StatusCodes.Status429TooManyRequests, "Your per-user monthly call-minute limit has been reached");
+        {
+            var nextMonth = new DateTime(today.Year, today.Month, 1).AddMonths(1);
+            var retryAfter = (int)(nextMonth - today).TotalSeconds;
+            throw new ApiErrorException(StatusCodes.Status429TooManyRequests, "Your per-user monthly call-minute limit has been reached", retryAfter);
+        }
         if (globalStored + activeGlobalMinutes >= globalThreshold)
-            throw new ApiErrorException(StatusCodes.Status429TooManyRequests, "The account-wide monthly call-minute limit has been reached");
+        {
+            var nextMonth = new DateTime(today.Year, today.Month, 1).AddMonths(1);
+            var retryAfter = (int)(nextMonth - today).TotalSeconds;
+            throw new ApiErrorException(StatusCodes.Status429TooManyRequests, "The account-wide monthly call-minute limit has been reached", retryAfter);
+        }
     }
 
     private static decimal CurrentMonthMinutes(DateTime startedAt, DateTime now)

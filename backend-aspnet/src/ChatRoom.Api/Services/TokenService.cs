@@ -5,6 +5,7 @@ using System.Text;
 using ChatRoom.Api.Data;
 using ChatRoom.Api.Data.Entities;
 using ChatRoom.Api.Dtos;
+using ChatRoom.Api.Realtime;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
@@ -17,6 +18,7 @@ public interface ITokenService
     Task<TokenResponse> IssueRefreshAsync(User user, string? clientIp, string? userAgent, CancellationToken ct);
     Task<TokenResponse> RotateAsync(string refreshToken, string? clientIp, string? userAgent, CancellationToken ct);
     Task RevokeAsync(string refreshToken, CancellationToken ct);
+    Task IncrementTokenVersionAsync(long userId, CancellationToken ct);
 }
 
 // Issues JWT access tokens and manages refresh tokens (store/rotate/revoke).
@@ -26,11 +28,19 @@ public class TokenService : ITokenService
 {
     private readonly AppDbContext _db;
     private readonly JwtOptions _jwt;
+    private readonly IUserConnectionManager _userConnections;
+    private readonly IRoomConnectionManager _roomConnections;
 
-    public TokenService(AppDbContext db, IOptions<JwtOptions> jwt)
+    public TokenService(
+        AppDbContext db,
+        IOptions<JwtOptions> jwt,
+        IUserConnectionManager userConnections,
+        IRoomConnectionManager roomConnections)
     {
         _db = db;
         _jwt = jwt.Value;
+        _userConnections = userConnections;
+        _roomConnections = roomConnections;
     }
 
     public string CreateAccessToken(User user)
@@ -39,12 +49,14 @@ public class TokenService : ITokenService
         var creds = new SigningCredentials(key, SecurityAlgorithms.HmacSha256);
 
         // Claims mirror what SimpleJWT put in the token (user_id + username + jti).
+        // Added token_version (tv) claim for access token revocation (Fix 4).
         var claims = new[]
         {
             new Claim(JwtRegisteredClaimNames.Sub, user.Id.ToString()),
             new Claim(ClaimTypes.NameIdentifier, user.Id.ToString()),
             new Claim(JwtRegisteredClaimNames.UniqueName, user.Username),
             new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString()),
+            new Claim("tv", user.TokenVersion.ToString()),
         };
 
         var token = new JwtSecurityToken(
@@ -110,6 +122,20 @@ public class TokenService : ITokenService
             stored.RevokedAt = DateTime.UtcNow;
             await _db.SaveChangesAsync(ct);
         }
+    }
+
+    public async Task IncrementTokenVersionAsync(long userId, CancellationToken ct)
+    {
+        var user = await _db.Users.FirstOrDefaultAsync(u => u.Id == userId, ct);
+        if (user is not null)
+        {
+            user.TokenVersion++;
+            await _db.SaveChangesAsync(ct);
+        }
+
+        // Close all WebSocket connections for this user (Fix 4)
+        await _userConnections.CloseAllForUserAsync(userId, ct);
+        await _roomConnections.CloseAllForUserAsync(userId, ct);
     }
 
     private (string raw, RefreshToken entity) CreateRefreshEntity(User user, Guid familyId, string? clientIp, string? userAgent)

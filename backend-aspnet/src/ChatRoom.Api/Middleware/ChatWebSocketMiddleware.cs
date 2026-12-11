@@ -77,7 +77,7 @@ public class ChatWebSocketMiddleware
         }
 
         var socket = await context.WebSockets.AcceptWebSocketAsync();
-        var connection = new RoomConnection(socket);
+        var connection = new RoomConnection(socket, user.Id);
         await _manager.AddAsync(group, connection, CancellationToken.None);
 
         var realtime = context.RequestServices.GetRequiredService<IRealtimeService>();
@@ -111,7 +111,7 @@ public class ChatWebSocketMiddleware
         var clientId = context.Request.Query["client_id"].FirstOrDefault();
         if (string.IsNullOrWhiteSpace(clientId) || clientId.Length > 80)
             clientId = Guid.NewGuid().ToString("N");
-        var connection = new RoomConnection(socket, clientId);
+        var connection = new RoomConnection(socket, user.Id, clientId);
         await _userConnections.AddAsync(user.Id, connection, CancellationToken.None);
 
         try
@@ -262,6 +262,18 @@ public class ChatWebSocketMiddleware
         var idClaim = principal.Claims.FirstOrDefault(c =>
             c.Type == ClaimTypes.NameIdentifier || c.Type == JwtRegisteredClaimNames.Sub);
         if (idClaim is null || !long.TryParse(idClaim.Value, out var userId)) return null;
+
+        // Validate token version (Fix 4)
+        var tvClaim = principal.Claims.FirstOrDefault(c => c.Type == "tv");
+        if (tvClaim is not null && int.TryParse(tvClaim.Value, out var tokenVersion))
+        {
+            var tokenVersionCache = context.RequestServices.GetRequiredService<ITokenVersionCache>();
+            var currentVersion = await tokenVersionCache.GetTokenVersionAsync(userId, context.RequestAborted);
+            if (tokenVersion < currentVersion)
+            {
+                return null; // token revoked
+            }
+        }
 
         var db = context.RequestServices.GetRequiredService<AppDbContext>();
         return await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == userId);

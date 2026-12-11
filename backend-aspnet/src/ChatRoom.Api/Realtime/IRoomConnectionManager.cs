@@ -13,6 +13,7 @@ public interface IRoomConnectionManager
     Task AddAsync(string group, RoomConnection connection, CancellationToken ct);
     Task RemoveAsync(string group, RoomConnection connection, CancellationToken ct);
     Task BroadcastAsync(string group, string json, CancellationToken ct);
+    Task CloseAllForUserAsync(long userId, CancellationToken ct);
 }
 
 // A single WebSocket plus a per-connection send lock.
@@ -22,10 +23,12 @@ public sealed class RoomConnection
     private readonly SemaphoreSlim _sendLock = new(1, 1);
     public WebSocket Socket { get; }
     public string ClientId { get; }
+    public long UserId { get; }
 
-    public RoomConnection(WebSocket socket, string? clientId = null)
+    public RoomConnection(WebSocket socket, long userId, string? clientId = null)
     {
         Socket = socket;
+        UserId = userId;
         ClientId = string.IsNullOrWhiteSpace(clientId) ? Guid.NewGuid().ToString("N") : clientId;
     }
 
@@ -49,11 +52,17 @@ public class WebSocketRoomConnectionManager : IRoomConnectionManager
 {
     // group name -> set of connections
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<RoomConnection, byte>> _groups = new();
+    // userId -> set of connections (for efficient close-all-for-user)
+    private readonly ConcurrentDictionary<long, ConcurrentDictionary<RoomConnection, byte>> _userConnections = new();
 
     public Task AddAsync(string group, RoomConnection connection, CancellationToken ct)
     {
         var conns = _groups.GetOrAdd(group, _ => new ConcurrentDictionary<RoomConnection, byte>());
         conns[connection] = 0;
+
+        var userConns = _userConnections.GetOrAdd(connection.UserId, _ => new ConcurrentDictionary<RoomConnection, byte>());
+        userConns[connection] = 0;
+
         return Task.CompletedTask;
     }
 
@@ -64,6 +73,13 @@ public class WebSocketRoomConnectionManager : IRoomConnectionManager
             conns.TryRemove(connection, out _);
             if (conns.IsEmpty) _groups.TryRemove(group, out _);
         }
+
+        if (_userConnections.TryGetValue(connection.UserId, out var userConns))
+        {
+            userConns.TryRemove(connection, out _);
+            if (userConns.IsEmpty) _userConnections.TryRemove(connection.UserId, out _);
+        }
+
         return Task.CompletedTask;
     }
 
@@ -82,6 +98,26 @@ public class WebSocketRoomConnectionManager : IRoomConnectionManager
                 // Dead socket: drop it so future broadcasts skip it.
                 await RemoveAsync(group, conn, CancellationToken.None);
             }
+        }
+    }
+
+    public async Task CloseAllForUserAsync(long userId, CancellationToken ct)
+    {
+        if (_userConnections.TryGetValue(userId, out var connections))
+        {
+            foreach (var connection in connections.Keys)
+            {
+                try
+                {
+                    if (connection.Socket.State == WebSocketState.Open)
+                        await connection.Socket.CloseAsync(WebSocketCloseStatus.PolicyViolation, "Token revoked", CancellationToken.None);
+                    else if (connection.Socket.State == WebSocketState.CloseReceived)
+                        await connection.Socket.CloseOutputAsync(WebSocketCloseStatus.PolicyViolation, "Token revoked", CancellationToken.None);
+                }
+                catch { }
+            }
+            connections.Clear();
+            _userConnections.TryRemove(userId, out _);
         }
     }
 }

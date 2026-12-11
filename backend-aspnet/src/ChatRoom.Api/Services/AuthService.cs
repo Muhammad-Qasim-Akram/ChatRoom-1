@@ -130,10 +130,23 @@ public class AuthService : IAuthService
         await _db.SaveChangesAsync(ct);
 
         // Create UserProfile
-        _db.UserProfiles.Add(new UserProfile { UserId = user.Id, LastSeen = DateTime.UtcNow });
+        _db.UserProfiles.Add(new UserProfile { UserId = user.Id, LastSeen = DateTime.UtcNow, IsOnline = true });
 
         // Create UserSettings with defaults
-        _db.UserSettings.Add(new UserSettings { UserId = user.Id, UpdatedAt = DateTime.UtcNow });
+        _db.UserSettings.Add(new UserSettings
+        {
+            UserId = user.Id,
+            Discoverable = true,
+            AddToGroups = "contacts",
+            RequireMessageApproval = false,
+            ShowOnline = true,
+            ReadReceipts = true,
+            NotifySounds = true,
+            NotifyDesktop = false,
+            NotifyMentionsOnly = false,
+            Theme = "system",
+            UpdatedAt = DateTime.UtcNow
+        });
 
         await _db.SaveChangesAsync(ct);
 
@@ -207,6 +220,9 @@ public class AuthService : IAuthService
 
         if (tokens.Count > 0)
             await _db.SaveChangesAsync(ct);
+
+        // Increment token version to invalidate all access tokens (Fix 4)
+        await _tokens.IncrementTokenVersionAsync(userId, ct);
     }
 
     public async Task<UserResponse> GetProfileAsync(long userId, CancellationToken ct)
@@ -374,14 +390,26 @@ public class AuthService : IAuthService
         var tokenHash = HashToken(request.Token);
         var token = await _db.EmailTokens
             .Include(t => t.User)
-            .Where(t => t.TokenHash == tokenHash && t.Purpose == EmailTokenPurpose.ResetPassword && t.UsedAt == null)
+            .Where(t => t.TokenHash == tokenHash && t.Purpose == EmailTokenPurpose.ResetPassword)
             .FirstOrDefaultAsync(ct);
 
-        if (token is null || token.ExpiresAt <= DateTime.UtcNow)
-            throw new ValidationException(new Dictionary<string, string[]>
+        if (token is null)
+            throw new ApiErrorException(StatusCodes.Status400BadRequest, "token_invalid")
             {
-                ["non_field_errors"] = new[] { "invalid or expired token" }
-            });
+                Data = { ["reason"] = "invalid" }
+            };
+
+        if (token.UsedAt != null)
+            throw new ApiErrorException(StatusCodes.Status400BadRequest, "token_invalid")
+            {
+                Data = { ["reason"] = "used" }
+            };
+
+        if (token.ExpiresAt <= DateTime.UtcNow)
+            throw new ApiErrorException(StatusCodes.Status400BadRequest, "token_invalid")
+            {
+                Data = { ["reason"] = "expired" }
+            };
 
         // Mark token used
         token.UsedAt = DateTime.UtcNow;
@@ -401,6 +429,9 @@ public class AuthService : IAuthService
             token.User.EmailVerifiedAt = DateTime.UtcNow;
 
         await _db.SaveChangesAsync(ct);
+
+        // Increment token version to invalidate all access tokens (Fix 4)
+        await _tokens.IncrementTokenVersionAsync(token.User.Id, ct);
 
         // Send password changed notification
         var (subject, htmlBody, textBody) = EmailTemplates.PasswordChanged(_authOptions.FrontendBaseUrl);
@@ -439,6 +470,9 @@ public class AuthService : IAuthService
             rt.RevokedAt = DateTime.UtcNow;
 
         await _db.SaveChangesAsync(ct);
+
+        // Increment token version to invalidate all access tokens (Fix 4)
+        await _tokens.IncrementTokenVersionAsync(userId, ct);
 
         // Send password changed notification
         var (subject, htmlBody, textBody) = EmailTemplates.PasswordChanged(_authOptions.FrontendBaseUrl);
@@ -565,10 +599,7 @@ public class AuthService : IAuthService
             if (elapsed.TotalSeconds < _signupOptions.ResendCooldownSeconds)
             {
                 var retryAfter = (int)Math.Ceiling(_signupOptions.ResendCooldownSeconds - elapsed.TotalSeconds);
-                throw new ApiErrorException(StatusCodes.Status429TooManyRequests, "signup_cooldown")
-                {
-                    Data = { ["retryAfter"] = retryAfter }
-                };
+                throw new ApiErrorException(StatusCodes.Status429TooManyRequests, "signup_cooldown", retryAfter);
             }
         }
 
@@ -592,10 +623,7 @@ public class AuthService : IAuthService
                 retryAfter = (int)Math.Max(1, (expiresAtOldest - DateTime.UtcNow).TotalSeconds);
             }
 
-            throw new ApiErrorException(StatusCodes.Status429TooManyRequests, "signup_limit_reached")
-            {
-                Data = { ["retryAfter"] = retryAfter }
-            };
+            throw new ApiErrorException(StatusCodes.Status429TooManyRequests, "signup_limit_reached", retryAfter);
         }
 
         // Per-IP safety cap: 10 requests per IP per 24 hours across all emails
@@ -605,10 +633,20 @@ public class AuthService : IAuthService
 
         if (ipDailyCount >= _signupOptions.MaxRequestsPerIpPerDay)
         {
-            throw new ApiErrorException(StatusCodes.Status429TooManyRequests, "signup_limit_reached")
-            {
-                Data = { ["retryAfter"] = 3600 }
-            };
+            throw new ApiErrorException(StatusCodes.Status429TooManyRequests, "signup_limit_reached", 3600);
+        }
+
+        // Distinct emails per IP per hour: max 10 distinct emails from same IP in last hour (Fix 5)
+        var hourAgo = DateTime.UtcNow.AddHours(-1);
+        var distinctEmailsPerIp = await _db.SignupRequests
+            .Where(s => s.Ip == ip && s.CreatedAt >= hourAgo)
+            .Select(s => s.EmailNormalized)
+            .Distinct()
+            .CountAsync(ct);
+
+        if (distinctEmailsPerIp >= _signupOptions.MaxDistinctEmailsPerIpPerHour)
+        {
+            throw new ApiErrorException(StatusCodes.Status429TooManyRequests, "signup_limit_reached", 3600);
         }
 
         // Check if account already exists
@@ -809,10 +847,23 @@ public class AuthService : IAuthService
             await _db.SaveChangesAsync(ct);
 
             // Create UserProfile
-            _db.UserProfiles.Add(new UserProfile { UserId = user.Id, LastSeen = DateTime.UtcNow });
+            _db.UserProfiles.Add(new UserProfile { UserId = user.Id, LastSeen = DateTime.UtcNow, IsOnline = true });
 
             // Create UserSettings with defaults
-            _db.UserSettings.Add(new UserSettings { UserId = user.Id, UpdatedAt = DateTime.UtcNow });
+            _db.UserSettings.Add(new UserSettings
+            {
+                UserId = user.Id,
+                Discoverable = true,
+                AddToGroups = "contacts",
+                RequireMessageApproval = false,
+                ShowOnline = true,
+                ReadReceipts = true,
+                NotifySounds = true,
+                NotifyDesktop = false,
+                NotifyMentionsOnly = false,
+                Theme = "system",
+                UpdatedAt = DateTime.UtcNow
+            });
 
             // Mark token as used
             signupRequest.UsedAt = DateTime.UtcNow;

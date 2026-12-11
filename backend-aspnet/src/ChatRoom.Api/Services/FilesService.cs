@@ -76,7 +76,7 @@ public class FilesService : IFileService
         var recent = await _db.FileUploads.CountAsync(
             u => u.UserId == userId && u.CreatedAt >= DateTime.UtcNow.AddMinutes(-1), ct);
         if (recent >= limits.InitRatePerMinute)
-            throw new ApiErrorException(StatusCodes.Status429TooManyRequests, "too many uploads, slow down");
+            throw new ApiErrorException(StatusCodes.Status429TooManyRequests, "too many uploads, slow down", 60);
 
         var partSize = _opt.PartSizeBytes;
 
