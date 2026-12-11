@@ -132,8 +132,8 @@ public class SignupTests : IAsyncLifetime
         var email = _factory.EmailSender.SentEmails[0];
         var token = ExtractTokenFromEmail(email.HtmlBody);
         
-        // First validation
-        var val1 = await _client.GetAsync($"/api/auth/signup/validate?token={token}");
+        // First validation - now POST with JSON body
+        var val1 = await _client.PostAsJsonAsync("/api/auth/signup/validate", new { token });
         Assert.Equal(HttpStatusCode.OK, val1.StatusCode);
         var body1Text = await val1.Content.ReadAsStringAsync();
         var body1 = System.Text.Json.JsonDocument.Parse(body1Text).RootElement;
@@ -141,7 +141,7 @@ public class SignupTests : IAsyncLifetime
         Assert.Equal("v*******@test.com", body1.GetProperty("masked_email").GetString());
         
         // Second validation (should still work)
-        var val2 = await _client.GetAsync($"/api/auth/signup/validate?token={token}");
+        var val2 = await _client.PostAsJsonAsync("/api/auth/signup/validate", new { token });
         Assert.Equal(HttpStatusCode.OK, val2.StatusCode);
         var body2Text = await val2.Content.ReadAsStringAsync();
         var body2 = System.Text.Json.JsonDocument.Parse(body2Text).RootElement;
@@ -178,7 +178,7 @@ public class SignupTests : IAsyncLifetime
         });
         await db.SaveChangesAsync();
         
-        var val = await _client.GetAsync($"/api/auth/signup/validate?token={expiredToken}");
+        var val = await _client.PostAsJsonAsync("/api/auth/signup/validate", new { token = expiredToken });
         Assert.Equal(HttpStatusCode.OK, val.StatusCode);
         var body = await val.Content.ReadFromJsonAsync<JsonElement>();
         Assert.False(body.GetProperty("valid").GetBoolean());

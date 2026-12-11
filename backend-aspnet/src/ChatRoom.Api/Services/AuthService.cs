@@ -22,15 +22,18 @@ public interface IAuthService
     Task<UserResponse> GetProfileAsync(long userId, CancellationToken ct);
     Task VerifyEmailAsync(VerifyEmailRequest request, CancellationToken ct);
     Task ResendVerificationAsync(ResendVerificationRequest request, CancellationToken ct);
-    Task ForgotPasswordAsync(ForgotPasswordRequest request, CancellationToken ct);
+    Task ForgotPasswordAsync(ForgotPasswordRequest request, string? clientIp, CancellationToken ct);
     Task ResetPasswordAsync(ResetPasswordRequest request, CancellationToken ct);
     Task ChangePasswordAsync(long userId, ChangePasswordRequest request, CancellationToken ct);
     Task<UsernameAvailableResponse> CheckUsernameAvailableAsync(string username, CancellationToken ct);
     
     // New signup flow
     Task<SignupStartResponse> StartSignupAsync(SignupStartRequest request, string? clientIp, CancellationToken ct);
-    Task<SignupValidateResponse> ValidateSignupAsync(string token, CancellationToken ct);
+    Task<SignupValidateResponse> ValidateSignupAsync(SignupValidateRequest request, CancellationToken ct);
     Task<TokenResponse> CompleteSignupAsync(SignupCompleteRequest request, string? clientIp, string? userAgent, CancellationToken ct);
+    
+    // Reset password validation
+    Task<ResetPasswordValidateResponse> ValidateResetPasswordAsync(ResetPasswordValidateRequest request, CancellationToken ct);
 }
 
 public class AuthService : IAuthService
@@ -41,6 +44,7 @@ public class AuthService : IAuthService
     private readonly IEmailQueue _emailQueue;
     private readonly AuthOptions _authOptions;
     private readonly SignupOptions _signupOptions;
+    private readonly PasswordResetOptions _passwordResetOptions;
     private readonly ILogger<AuthService> _logger;
 
     // Top 1000 common passwords (truncated for brevity - in production use full list)
@@ -65,6 +69,7 @@ public class AuthService : IAuthService
         IEmailQueue emailQueue,
         IOptions<AuthOptions> authOptions,
         IOptions<SignupOptions> signupOptions,
+        IOptions<PasswordResetOptions> passwordResetOptions,
         ILogger<AuthService> logger)
     {
         _db = db;
@@ -73,6 +78,7 @@ public class AuthService : IAuthService
         _emailQueue = emailQueue;
         _authOptions = authOptions.Value;
         _signupOptions = signupOptions.Value;
+        _passwordResetOptions = passwordResetOptions.Value;
         _logger = logger;
     }
 
@@ -283,14 +289,54 @@ public class AuthService : IAuthService
         await CreateAndSendVerificationCodeAsync(user, ct);
     }
 
-    public async Task ForgotPasswordAsync(ForgotPasswordRequest request, CancellationToken ct)
+    public async Task ForgotPasswordAsync(ForgotPasswordRequest request, string? clientIp, CancellationToken ct)
     {
         var normEmail = request.Email.Trim().ToLowerInvariant();
+        var ip = clientIp ?? "unknown";
         var user = await _db.Users.FirstOrDefaultAsync(u => u.NormalizedEmail == normEmail, ct);
 
-        // Always return identical response (no enumeration, no timing difference)
-        if (user is null)
+        // ALWAYS record the request for rate limiting (including unknown emails to prevent enumeration)
+        var resetRequest = new PasswordResetRequest
+        {
+            EmailNormalized = normEmail,
+            Ip = ip,
+            CreatedAt = DateTime.UtcNow,
+        };
+        _db.PasswordResetRequests.Add(resetRequest);
+
+        // Check per-email cooldown (60 seconds)
+        var cooldownCutoff = DateTime.UtcNow.AddSeconds(-_passwordResetOptions.CooldownSeconds);
+        var recentRequest = await _db.PasswordResetRequests
+            .Where(r => r.EmailNormalized == normEmail && r.CreatedAt >= cooldownCutoff)
+            .OrderByDescending(r => r.CreatedAt)
+            .FirstOrDefaultAsync(ct);
+
+        if (recentRequest is not null && recentRequest.Id != resetRequest.Id)
+        {
+            // Within cooldown - don't send email, but still return identical 200
+            await _db.SaveChangesAsync(ct);
             return;
+        }
+
+        // Check per-email daily limit (5 per 24 hours)
+        var dayAgo = DateTime.UtcNow.AddHours(-24);
+        var dailyCount = await _db.PasswordResetRequests
+            .Where(r => r.EmailNormalized == normEmail && r.CreatedAt >= dayAgo)
+            .CountAsync(ct);
+
+        if (dailyCount > _passwordResetOptions.MaxRequestsPerEmailPerDay)
+        {
+            // Over daily limit - don't send email, but still return identical 200
+            await _db.SaveChangesAsync(ct);
+            return;
+        }
+
+        // No user found - don't send email but still return identical 200
+        if (user is null)
+        {
+            await _db.SaveChangesAsync(ct);
+            return;
+        }
 
         // Generate high-entropy reset token (32 bytes)
         var resetToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
@@ -308,8 +354,8 @@ public class AuthService : IAuthService
         _db.EmailTokens.Add(token);
         await _db.SaveChangesAsync(ct);
 
-        // Send reset email
-        var resetLink = $"{_authOptions.FrontendBaseUrl}/reset-password?token={resetToken}";
+        // Send reset email - use fragment format like signup
+        var resetLink = $"{_authOptions.FrontendBaseUrl}/reset-password#token={resetToken}";
         var (subject, htmlBody, textBody) = EmailTemplates.PasswordReset(resetLink, _authOptions.FrontendBaseUrl);
 
         await _emailQueue.EnqueueAsync(new EmailQueueItem
@@ -634,8 +680,9 @@ public class AuthService : IAuthService
         return new SignupStartResponse { Message = "if an account with that email exists, a notice has been sent" };
     }
 
-    public async Task<SignupValidateResponse> ValidateSignupAsync(string token, CancellationToken ct)
+    public async Task<SignupValidateResponse> ValidateSignupAsync(SignupValidateRequest request, CancellationToken ct)
     {
+        var token = request.Token;
         if (string.IsNullOrWhiteSpace(token))
             return new SignupValidateResponse { Valid = false, Reason = "invalid" };
 
@@ -652,6 +699,12 @@ public class AuthService : IAuthService
         if (signupRequest.ExpiresAt <= DateTime.UtcNow)
             return new SignupValidateResponse { Valid = false, Reason = "expired" };
 
+        // Check if superseded by newer token
+        var newerToken = await _db.SignupRequests
+            .AnyAsync(s => s.EmailNormalized == signupRequest.EmailNormalized && s.CreatedAt > signupRequest.CreatedAt && s.TokenHash != null, ct);
+        if (newerToken)
+            return new SignupValidateResponse { Valid = false, Reason = "superseded" };
+
         // Mask email for response
         var maskedEmail = MaskEmail(signupRequest.EmailNormalized);
         return new SignupValidateResponse
@@ -659,6 +712,37 @@ public class AuthService : IAuthService
             Valid = true,
             MaskedEmail = maskedEmail,
             ExpiresAt = signupRequest.ExpiresAt,
+        };
+    }
+
+    public async Task<ResetPasswordValidateResponse> ValidateResetPasswordAsync(ResetPasswordValidateRequest request, CancellationToken ct)
+    {
+        var token = request.Token;
+        if (string.IsNullOrWhiteSpace(token))
+            return new ResetPasswordValidateResponse { Valid = false, Reason = "invalid" };
+
+        var tokenHash = HashToken(token);
+        var emailToken = await _db.EmailTokens
+            .FirstOrDefaultAsync(t => t.TokenHash == tokenHash && t.Purpose == EmailTokenPurpose.ResetPassword, ct);
+
+        if (emailToken is null)
+            return new ResetPasswordValidateResponse { Valid = false, Reason = "invalid" };
+
+        if (emailToken.UsedAt != null)
+            return new ResetPasswordValidateResponse { Valid = false, Reason = "used" };
+
+        if (emailToken.ExpiresAt <= DateTime.UtcNow)
+            return new ResetPasswordValidateResponse { Valid = false, Reason = "expired" };
+
+        // Mask email for response - need to fetch user
+        var user = await _db.Users.FirstOrDefaultAsync(u => u.Id == emailToken.UserId, ct);
+        var maskedEmail = user is not null ? MaskEmail(user.Email) : null;
+        
+        return new ResetPasswordValidateResponse
+        {
+            Valid = true,
+            MaskedEmail = maskedEmail,
+            ExpiresAt = emailToken.ExpiresAt,
         };
     }
 

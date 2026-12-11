@@ -70,6 +70,7 @@ ChatRoom Team";
         <p>Or copy this link into your browser:</p>
         <p style=""word-break: break-all; color: #2563eb;"">{resetLink}</p>
         <p>This link expires in 30 minutes and can only be used once.</p>
+        <p><strong>Important:</strong> The reset token is in the URL fragment (after #). If your email provider rewrites links, the token may be lost. Please copy the full link manually if the button doesn't work.</p>
         <p>If you didn't request a password reset, you can safely ignore this email.</p>
         <div class=""footer"">
             <p>ChatRoom Team</p>
@@ -84,6 +85,8 @@ You requested a password reset for your ChatRoom account. Click the link below t
 {resetLink}
 
 This link expires in 30 minutes and can only be used once.
+
+IMPORTANT: The reset token is in the URL fragment (after #). If your email provider rewrites links, the token may be lost. Please copy the full link manually if the button doesn't work.
 
 If you didn't request a password reset, you can safely ignore this email.
 

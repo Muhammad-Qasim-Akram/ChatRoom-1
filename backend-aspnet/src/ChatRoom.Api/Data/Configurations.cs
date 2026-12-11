@@ -456,3 +456,19 @@ public class FileUploadConfiguration : IEntityTypeConfiguration<FileUpload>
         b.HasIndex(u => u.CreatedAt);
     }
 }
+
+public class PasswordResetRequestConfiguration : IEntityTypeConfiguration<PasswordResetRequest>
+{
+    public void Configure(EntityTypeBuilder<PasswordResetRequest> b)
+    {
+        b.ToTable("password_reset_requests");
+        b.HasKey(p => p.Id);
+        b.Property(p => p.Id).HasColumnName("id").ValueGeneratedOnAdd();
+        b.Property(p => p.EmailNormalized).HasColumnName("email_normalized").HasMaxLength(254);
+        b.Property(p => p.Ip).HasColumnName("ip").HasMaxLength(45);
+        b.Property(p => p.CreatedAt).HasColumnName("created_at");
+
+        b.HasIndex(p => new { p.EmailNormalized, p.CreatedAt });
+        b.HasIndex(p => new { p.Ip, p.CreatedAt });
+    }
+}

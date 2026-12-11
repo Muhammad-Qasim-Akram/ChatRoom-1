@@ -12,6 +12,7 @@ public class AuthCleanupService : BackgroundService
     private static readonly TimeSpan EmailTokenAgeLimit = TimeSpan.FromHours(24);
     private static readonly TimeSpan RefreshTokenAgeLimit = TimeSpan.FromDays(30);
     private static readonly TimeSpan SignupRequestAgeLimit = TimeSpan.FromHours(48);
+    private static readonly TimeSpan PasswordResetRequestAgeLimit = TimeSpan.FromHours(48);
 
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<AuthCleanupService> _logger;
@@ -46,6 +47,7 @@ public class AuthCleanupService : BackgroundService
         var emailTokenCutoff = DateTime.UtcNow - EmailTokenAgeLimit;
         var refreshTokenCutoff = DateTime.UtcNow - RefreshTokenAgeLimit;
         var signupRequestCutoff = DateTime.UtcNow - SignupRequestAgeLimit;
+        var passwordResetRequestCutoff = DateTime.UtcNow - PasswordResetRequestAgeLimit;
 
         // Delete expired or used email_tokens older than 24 hours
         var deletedEmailTokens = await db.EmailTokens
@@ -71,5 +73,13 @@ public class AuthCleanupService : BackgroundService
 
         if (deletedSignupRequests > 0)
             _logger.LogInformation("Cleaned up {Count} old signup requests", deletedSignupRequests);
+
+        // Delete password_reset_requests older than 48 hours (same logic as signup_requests)
+        var deletedPasswordResetRequests = await db.PasswordResetRequests
+            .Where(r => r.CreatedAt < passwordResetRequestCutoff)
+            .ExecuteDeleteAsync(ct);
+
+        if (deletedPasswordResetRequests > 0)
+            _logger.LogInformation("Cleaned up {Count} old password reset requests", deletedPasswordResetRequests);
     }
 }

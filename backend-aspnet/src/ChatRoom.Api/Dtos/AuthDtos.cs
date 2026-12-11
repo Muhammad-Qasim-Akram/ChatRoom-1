@@ -98,7 +98,27 @@ public class SignupStartRequest
     public string Email { get; set; } = "";
 }
 
+public class SignupValidateRequest
+{
+    [Required]
+    public string Token { get; set; } = "";
+}
+
 public class SignupValidateResponse
+{
+    public bool Valid { get; set; }
+    public string? MaskedEmail { get; set; }
+    public DateTime? ExpiresAt { get; set; }
+    public string? Reason { get; set; }
+}
+
+public class ResetPasswordValidateRequest
+{
+    [Required]
+    public string Token { get; set; } = "";
+}
+
+public class ResetPasswordValidateResponse
 {
     public bool Valid { get; set; }
     public string? MaskedEmail { get; set; }

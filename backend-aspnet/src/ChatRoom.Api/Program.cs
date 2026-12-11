@@ -51,6 +51,7 @@ builder.Services.Configure<JwtOptions>(builder.Configuration.GetSection("Jwt"));
 // Auth options
 builder.Services.Configure<AuthOptions>(builder.Configuration.GetSection("Auth"));
 builder.Services.Configure<SignupOptions>(builder.Configuration.GetSection("Signup"));
+builder.Services.Configure<PasswordResetOptions>(builder.Configuration.GetSection("PasswordReset"));
 
 // Email options
 builder.Services.Configure<EmailOptions>(builder.Configuration.GetSection("Email"));

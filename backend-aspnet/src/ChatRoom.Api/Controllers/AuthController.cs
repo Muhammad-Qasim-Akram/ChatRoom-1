@@ -101,7 +101,7 @@ public class AuthController : ControllerBase
     [EnableRateLimiting("auth_forgot_password")]
     public async Task<IActionResult> ForgotPassword([FromBody] ForgotPasswordRequest request, CancellationToken ct)
     {
-        await _auth.ForgotPasswordAsync(request, ct);
+        await _auth.ForgotPasswordAsync(request, GetClientIp(), ct);
         // Always return identical response to prevent enumeration
         return Ok(new { message = "if an account with that email exists, a reset link has been sent" });
     }
@@ -145,12 +145,12 @@ public class AuthController : ControllerBase
         return Ok(result);
     }
 
-    [HttpGet("signup/validate")]
+    [HttpPost("signup/validate")]
     [AllowAnonymous]
     [EnableRateLimiting("signup_validate")]
-    public async Task<ActionResult<SignupValidateResponse>> SignupValidate([FromQuery] string token, CancellationToken ct)
+    public async Task<ActionResult<SignupValidateResponse>> SignupValidate([FromBody] SignupValidateRequest request, CancellationToken ct)
     {
-        var result = await _auth.ValidateSignupAsync(token, ct);
+        var result = await _auth.ValidateSignupAsync(request, ct);
         return Ok(result);
     }
 
@@ -160,6 +160,15 @@ public class AuthController : ControllerBase
     public async Task<ActionResult<TokenResponse>> SignupComplete([FromBody] SignupCompleteRequest request, CancellationToken ct)
     {
         var result = await _auth.CompleteSignupAsync(request, GetClientIp(), GetUserAgent(), ct);
+        return Ok(result);
+    }
+
+    [HttpPost("reset-password/validate")]
+    [AllowAnonymous]
+    [EnableRateLimiting("signup_validate")]
+    public async Task<ActionResult<ResetPasswordValidateResponse>> ResetPasswordValidate([FromBody] ResetPasswordValidateRequest request, CancellationToken ct)
+    {
+        var result = await _auth.ValidateResetPasswordAsync(request, ct);
         return Ok(result);
     }
 }

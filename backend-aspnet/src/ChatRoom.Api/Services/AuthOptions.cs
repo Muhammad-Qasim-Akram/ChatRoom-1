@@ -24,7 +24,14 @@ public class SignupOptions
     public int LinkTtlMinutes { get; set; } = 30;
     public int MaxRequestsPerEmailPerDay { get; set; } = 4;
     public int ResendCooldownSeconds { get; set; } = 30;
-    public int MaxRequestsPerIpPerDay { get; set; } = 10;
+    public int MaxRequestsPerIpPerDay { get; set; } = 40;
+    public int MaxDistinctEmailsPerIpPerHour { get; set; } = 10;
+}
+
+public class PasswordResetOptions
+{
+    public int CooldownSeconds { get; set; } = 60;
+    public int MaxRequestsPerEmailPerDay { get; set; } = 5;
 }
 
 public class RateLimitPolicy
