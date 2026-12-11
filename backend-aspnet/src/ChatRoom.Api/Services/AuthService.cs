@@ -668,7 +668,6 @@ public class AuthService : IAuthService
 
         // Look up token - must exist, be unused, not expired, and be newest for that email
         var signupRequest = await _db.SignupRequests
-            .Include(s => s.EmailNormalized)
             .FirstOrDefaultAsync(s => s.TokenHash == tokenHash, ct);
 
         if (signupRequest is null || signupRequest.UsedAt != null || signupRequest.ExpiresAt <= DateTime.UtcNow)

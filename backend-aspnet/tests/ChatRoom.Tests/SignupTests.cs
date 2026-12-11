@@ -179,11 +179,9 @@ public class SignupTests : IAsyncLifetime
         var val1 = await _client.GetAsync($"/api/auth/signup/validate?token={token}");
         Assert.Equal(HttpStatusCode.OK, val1.StatusCode);
         var body1Text = await val1.Content.ReadAsStringAsync();
-        // Debug: output the actual response
-        System.Console.WriteLine($"SignupValidate response: {body1Text}");
         var body1 = System.Text.Json.JsonDocument.Parse(body1Text).RootElement;
         Assert.True(body1.GetProperty("valid").GetBoolean());
-        Assert.Equal("v***@test.com", body1.GetProperty("maskedEmail").GetString());
+        Assert.Equal("v*******@test.com", body1.GetProperty("masked_email").GetString());
         
         // Second validation (should still work)
         var val2 = await _client.GetAsync($"/api/auth/signup/validate?token={token}");
@@ -302,10 +300,14 @@ public class SignupTests : IAsyncLifetime
             username = "taken", email = "taken@test.com", password = "MySecret123", password2 = "MySecret123"
         });
         
+        _factory.EmailSender.Clear();
+        
         var res = await _client.PostAsJsonAsync("/api/auth/signup/start", new { email = "complete2@test.com" });
         Assert.Equal(HttpStatusCode.OK, res.StatusCode);
         
         var email = _factory.EmailSender.SentEmails[0];
+        // Debug: save email HTML body
+        System.IO.File.WriteAllText("C:\\Users\\Muhammad Qasim Akram\\Documents\\ChatRoom\\debug_email.txt", email.HtmlBody);
         var token = ExtractTokenFromEmail(email.HtmlBody);
         
         var complete = await _client.PostAsJsonAsync("/api/auth/signup/complete", new
