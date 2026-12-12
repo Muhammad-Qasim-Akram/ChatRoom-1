@@ -588,15 +588,48 @@ public class RoomsService : IRoomsService
             {
                 Id = r.Id,
                 Name = r.RoomType == RoomTypes.Direct
-                    ? (r.RoomMembers.Where(m => m.UserId != userId).Select(m => m.Username).FirstOrDefault() ?? r.Name)
+                    ? (r.RoomMembers.Where(m => m.UserId != userId).Select(m => m.User.Username).FirstOrDefault() ?? r.Name)
                     : r.Name,
                 Slug = r.Slug,
                 CreatedAt = r.CreatedAt,
                 Type = r.RoomType,
                 MessageCount = r.Messages.Count,
                 MembersCount = r.RoomMembers.Count,
+                Description = r.Description,
+                Tags = r.Tags != null ? r.Tags.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList() : new List<string>(),
             })
             .FirstAsync(ct);
+
+    // Step 3: New methods - implemented below
+    public async Task<RoomListResponseDto> ListWithPreviewAsync(long userId, string? cursor, int limit, CancellationToken ct)
+    {
+        throw new NotImplementedException("Part C - to be implemented");
+    }
+
+    public async Task<RoomDto?> UpdateAsync(long userId, string slug, UpdateRoomRequest req, CancellationToken ct)
+    {
+        throw new NotImplementedException("Part A - to be implemented");
+    }
+
+    public async Task<RoomListItemDto?> JoinAndGetRoomAsync(long userId, string slug, CancellationToken ct)
+    {
+        throw new NotImplementedException("Part D - to be implemented");
+    }
+
+    public async Task<MarkReadResponseDto?> MarkReadAsync(long userId, string slug, long upToMessageId, CancellationToken ct)
+    {
+        throw new NotImplementedException("Part B - to be implemented");
+    }
+
+    public async Task<DiscoverResponseDto> DiscoverAsync(long userId, string? q, string? cursor, int limit, CancellationToken ct)
+    {
+        throw new NotImplementedException("Part D - to be implemented");
+    }
+
+    public async Task<RoomMembersResponseDto?> GetMembersAsync(long userId, string slug, string? cursor, int limit, CancellationToken ct)
+    {
+        throw new NotImplementedException("Part E - to be implemented");
+    }
 }
 
 // ============================ MESSAGES ============================

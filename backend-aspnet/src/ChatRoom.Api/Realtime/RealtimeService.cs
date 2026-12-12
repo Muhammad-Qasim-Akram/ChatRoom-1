@@ -142,7 +142,7 @@ public class RealtimeService : IRealtimeService
         var recipients = await _db.Rooms
             .Where(r => r.Id == room.Id)
             .SelectMany(r => r.RoomMembers)
-            .Where(u => u.Id != user.Id)
+            .Where(u => u.UserId != user.Id)
             .ToListAsync(ct);
 
         if (recipients.Count > 0)
@@ -150,7 +150,7 @@ public class RealtimeService : IRealtimeService
             var preview = $"{user.Username}: {Truncate(content, 80)}";
             _db.Notifications.AddRange(recipients.Select(member => new Notification
             {
-                RecipientId = member.Id,
+                RecipientId = member.UserId,
                 SenderId = user.Id,
                 NotifType = Notification.TypeMessage,
                 Preview = preview,
@@ -246,3 +246,5 @@ public class RealtimeService : IRealtimeService
     private static string FormatTimestamp(DateTime t) =>
         t.ToString("yyyy-MM-dd HH:mm:sszzz", CultureInfo.InvariantCulture);
 }
+
+

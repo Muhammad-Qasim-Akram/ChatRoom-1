@@ -300,8 +300,8 @@ public sealed class CallsService : ICallsService
         var members = await _db.Rooms.AsNoTracking()
             .Where(room => room.Id == call.RoomId)
             .SelectMany(room => room.RoomMembers)
-            .Where(user => userIds.Contains(user.Id))
-            .Select(user => new { user.Id, user.Username })
+            .Where(user => userIds.Contains(user.UserId))
+            .Select(user => new { Id = user.UserId, Username = user.User.Username })
             .ToListAsync(ct);
         if (members.Count != userIds.Distinct().Count())
             throw new ApiErrorException(StatusCodes.Status404NotFound, "One or more users are not room members");
@@ -975,4 +975,7 @@ public sealed class CallsService : ICallsService
 
     private static string CallKindName(string callType) => callType == "audio" ? "Voice" : "Video";
 }
+
+
+
 
