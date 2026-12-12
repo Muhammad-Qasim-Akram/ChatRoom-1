@@ -160,6 +160,16 @@ public class RealtimeService : IRealtimeService
             await _db.SaveChangesAsync(ct);
         }
 
+        // Step 3: advance the room's last-message pointer and the sender's own
+        // read pointer (the sender has by definition read up to their message).
+        var trackedRoom = await _db.Rooms.FirstAsync(r => r.Id == room.Id, ct);
+        trackedRoom.LastMessageId = message.Id;
+        trackedRoom.LastMessageAt = message.Timestamp;
+        var senderMember = await _db.RoomMembers.FirstOrDefaultAsync(m => m.RoomId == room.Id && m.UserId == user.Id, ct);
+        if (senderMember is not null)
+            senderMember.LastReadMessageId = message.Id;
+        await _db.SaveChangesAsync(ct);
+
         await tx.CommitAsync(ct);
 
         return JsonSerializer.Serialize(new

@@ -146,12 +146,95 @@ public class RoomsService : IRoomsService
     private readonly IRoomAccessService _access;
     private readonly IUserConnectionManager _userConnections;
     private readonly IPrivacyPolicy _privacy;
-    public RoomsService(AppDbContext db, IRoomAccessService access, IUserConnectionManager userConnections, IPrivacyPolicy privacy)
+    private readonly IRoomConnectionManager _roomConnections;
+    public RoomsService(AppDbContext db, IRoomAccessService access, IUserConnectionManager userConnections, IPrivacyPolicy privacy, IRoomConnectionManager roomConnections)
     {
         _db = db;
         _access = access;
         _userConnections = userConnections;
         _privacy = privacy;
+        _roomConnections = roomConnections;
+    }
+
+    // Step 3 helpers -----------------------------------------------------
+
+    // A user is the room owner if their RoomMember role is "owner". Legacy rows
+    // backfilled by the migration carry the role; the CreatedBy fallback covers
+    // any room whose owner row is missing (older rows created before explicit roles).
+    private static bool IsOwner(Room room, long userId)
+    {
+        var member = room.RoomMembers.FirstOrDefault(m => m.UserId == userId);
+        if (member is not null) return member.Role == RoomRoles.Owner;
+        return room.CreatedBy == userId && !room.RoomMembers.Any(m => m.Role == RoomRoles.Owner);
+    }
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private static void ThrowValidation(string field, string message) =>
+        throw new ValidationException(new Dictionary<string, string[]> { [field] = new[] { message } });
+
+    // Normalizes tags: trim, lowercase, drop empties, dedupe. Validates max 5
+    // tags, each 2-20 chars of [a-z0-9_-]. Returns the stored comma-separated form.
+    private static string? NormalizeTags(List<string>? tags)
+    {
+        if (tags is null) return null;
+        var normalized = tags
+            .Where(t => !string.IsNullOrWhiteSpace(t))
+            .Select(t => t.Trim().ToLowerInvariant())
+            .Distinct()
+            .ToList();
+        if (normalized.Count > 5)
+            ThrowValidation("tags", "At most 5 tags are allowed.");
+        foreach (var tag in normalized)
+        {
+            if (tag.Length < 2 || tag.Length > 20 || !tag.All(c => char.IsLetterOrDigit(c) || c == '-' || c == '_'))
+                ThrowValidation("tags", "Each tag must be 2-20 characters (letters, digits, '-' or '_').");
+        }
+        return normalized.Count == 0 ? null : string.Join(",", normalized);
+    }
+
+    private static string? ValidateDescription(string? description)
+    {
+        if (description is null) return null;
+        var trimmed = description.Trim();
+        if (trimmed.Length > 200)
+            ThrowValidation("description", "Description must be at most 200 characters.");
+        return trimmed.Length == 0 ? null : trimmed;
+    }
+
+    private static List<string> ParseTags(string? tags) =>
+        string.IsNullOrWhiteSpace(tags)
+            ? new List<string>()
+            : tags.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+
+    private static string TruncatePreview(string s, int max) => s.Length <= max ? s : s[..max];
+
+    private static string EncodeCursor(DateTime effectiveAt, long id) =>
+        Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes($"{effectiveAt.Ticks}:{id}"));
+
+    private static (DateTime EffectiveAt, long Id)? DecodeCursor(string? cursor)
+    {
+        if (string.IsNullOrWhiteSpace(cursor)) return null;
+        try
+        {
+            var parts = System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(cursor)).Split(':');
+            long ticks = 0, id = 0;
+            if (parts.Length != 2 || !long.TryParse(parts[0], out ticks) || !long.TryParse(parts[1], out id))
+                ThrowValidation("cursor", "Invalid cursor.");
+            return (new DateTime(ticks, DateTimeKind.Utc), id);
+        }
+        catch (ValidationException) { throw; }
+        catch { ThrowValidation("cursor", "Invalid cursor."); return null; }
+    }
+
+    private static int ClampLimit(int limit) => limit <= 0 ? 20 : Math.Min(limit, 50);
+
+    private async Task BroadcastToRoomAsync(string slug, object frame, CancellationToken ct)
+    {
+        var json = System.Text.Json.JsonSerializer.Serialize(frame, new System.Text.Json.JsonSerializerOptions
+        {
+            PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.SnakeCaseLower,
+        });
+        await _roomConnections.BroadcastAsync($"chat_{slug}", json, ct);
     }
 
     public async Task<List<RoomDto>> ListAsync(long userId, CancellationToken ct)
@@ -194,6 +277,10 @@ public class RoomsService : IRoomsService
         var others = requested.Count == 0
             ? new List<User>()
             : await _db.Users.Where(u => requested.Contains(u.Username)).ToListAsync(ct);
+
+        // Step 3: validate optional description/tags up front (applies to any room type).
+        var description = ValidateDescription(req.Description);
+        var tags = NormalizeTags(req.Tags);
 
         // Exactly ONE other user => direct room (always private, exactly 2 members, one per pair).
         if (others.Count == 1)
@@ -241,22 +328,44 @@ public class RoomsService : IRoomsService
                 ["name"] = new[] { "This field is required." }
             });
 
+        if (name.Length > 100)
+            throw new ValidationException(new Dictionary<string, string[]>
+            {
+                ["name"] = new[] { "Name must be at most 100 characters." }
+            });
+
         if (await _db.Rooms.AnyAsync(r => r.Name == name, ct))
             throw new ValidationException(new Dictionary<string, string[]>
             {
                 ["name"] = new[] { "room with this name already exists." }
             });
 
+        var slug = Slugify.SlugifyString(name);
+        if (slug.Length == 0)
+            throw new ValidationException(new Dictionary<string, string[]>
+            {
+                ["name"] = new[] { "Name must contain at least one letter or digit." }
+            });
+        if (await _db.Rooms.AnyAsync(r => r.Slug == slug, ct))
+            throw new ValidationException(new Dictionary<string, string[]>
+            {
+                ["name"] = new[] { "room with this name already exists." }
+            });
+
+        var now = DateTime.UtcNow;
         var room = new Room
         {
             Name = name,
-            Slug = Slugify.SlugifyString(name),
-            CreatedAt = DateTime.UtcNow,
+            Slug = slug,
+            CreatedAt = now,
             RoomType = type,
             CreatedBy = userId,
+            Description = description,
+            Tags = tags,
         };
-        room.Members.Add(creator);
-        foreach (var u in added) room.Members.Add(u);
+        room.RoomMembers.Add(new RoomMember { UserId = creator.Id, Role = RoomRoles.Owner, JoinedAt = now });
+        foreach (var u in added)
+            room.RoomMembers.Add(new RoomMember { UserId = u.Id, Role = RoomRoles.Member, JoinedAt = now });
 
         _db.Rooms.Add(room);
         await _db.SaveChangesAsync(ct);
@@ -277,17 +386,18 @@ public class RoomsService : IRoomsService
             return await GetDtoByIdAsync(userId, existing.Id, ct);
 
         var slug = $"direct-{min}-{max}";
+        var now = DateTime.UtcNow;
         var room = new Room
         {
             Name = slug,          // stored name is the stable slug; the DTO shows the other user's name
             Slug = slug,
-            CreatedAt = DateTime.UtcNow,
+            CreatedAt = now,
             RoomType = RoomTypes.Direct,
             PairKey = pairKey,
             CreatedBy = userId,
         };
-        room.Members.Add(creator);
-        room.Members.Add(other);
+        room.RoomMembers.Add(new RoomMember { UserId = creator.Id, Role = RoomRoles.Owner, JoinedAt = now });
+        room.RoomMembers.Add(new RoomMember { UserId = other.Id, Role = RoomRoles.Member, JoinedAt = now });
 
         _db.Rooms.Add(room);
         try
@@ -320,11 +430,19 @@ public class RoomsService : IRoomsService
 
         var dto = await GetDtoByIdAsync(userId, room.Id, ct);
         
-        // Get members for the room
+        // Get members for the room (explicit join rows).
         var members = await _db.Rooms.AsNoTracking()
             .Where(r => r.Id == room.Id)
-            .SelectMany(r => r.Members)
-            .Select(u => new UserSearchResultDto { Id = u.Id, Username = u.Username, DisplayName = string.IsNullOrEmpty(u.DisplayName) ? u.Username : u.DisplayName, AvatarUrl = "" })
+            .SelectMany(r => r.RoomMembers)
+            .OrderBy(m => m.JoinedAt)
+            .ThenBy(m => m.User.Username)
+            .Select(m => new UserSearchResultDto
+            {
+                Id = m.User.Id,
+                Username = m.User.Username,
+                DisplayName = m.User.DisplayName != "" ? m.User.DisplayName : m.User.Username,
+                AvatarUrl = m.User.Profile != null ? m.User.Profile.AvatarUrl : "",
+            })
             .ToListAsync(ct);
 
         return new RoomDetailDto
@@ -336,6 +454,8 @@ public class RoomsService : IRoomsService
             Type = dto.Type,
             MessageCount = dto.MessageCount,
             MembersCount = dto.MembersCount,
+            Description = dto.Description,
+            Tags = dto.Tags,
             RecentMessages = recent,
             Members = members,
             CreatedBy = room.CreatedBy,
@@ -358,8 +478,17 @@ public class RoomsService : IRoomsService
             .AnyAsync(r => r.Id == room.Id && r.RoomMembers.Any(u => u.UserId == userId), ct);
         if (!alreadyMember)
         {
-            room.Members.Add(user);
+            _db.RoomMembers.Add(new RoomMember
+            {
+                RoomId = room.Id,
+                UserId = user.Id,
+                Role = RoomRoles.Member,
+                JoinedAt = DateTime.UtcNow,
+                // History that predates the join is not unread for the new member.
+                LastReadMessageId = room.LastMessageId,
+            });
             await _db.SaveChangesAsync(ct);
+            await BroadcastToRoomAsync(room.Slug, new { type = "member_joined", room_slug = room.Slug, username = user.Username }, ct);
         }
 
         return $"joined {room.Name}";
@@ -367,15 +496,15 @@ public class RoomsService : IRoomsService
 
         public async Task<RoomDto> AddMembersAsync(long userId, string slug, List<string> usernames, CancellationToken ct)
         {
-            var room = await _db.Rooms.Include(r => r.Members).FirstOrDefaultAsync(r => r.Slug == slug, ct)
+            var room = await _db.Rooms.Include(r => r.RoomMembers).FirstOrDefaultAsync(r => r.Slug == slug, ct)
                 ?? throw new ApiErrorException(StatusCodes.Status404NotFound, "room not found");
 
             // Direct rooms are fixed at exactly 2 members.
             if (room.RoomType == RoomTypes.Direct)
                 throw new ApiErrorException(StatusCodes.Status400BadRequest, "cannot add members to a direct room");
 
-            // Only the creator may add members.
-            if (room.CreatedBy != userId)
+            // Only the owner may add members (role "owner"; CreatedBy fallback for legacy rows).
+            if (!IsOwner(room, userId))
                 throw new ApiErrorException(StatusCodes.Status403Forbidden, "only the creator can add members");
 
             var names = (usernames ?? new List<string>())
@@ -384,13 +513,21 @@ public class RoomsService : IRoomsService
             var candidates = await _db.Users.Where(u => names.Contains(u.Username)).ToListAsync(ct);
 
             var added = new List<User>();
+            var now = DateTime.UtcNow;
             foreach (var u in candidates)
             {
                 if (await _privacy.CanAddToGroupAsync(userId, u.Id, ct))
                 {
                     if (!room.RoomMembers.Any(m => m.UserId == u.Id))
                     {
-                        room.Members.Add(u);
+                        var member = new RoomMember
+                        {
+                            User = u,
+                            Role = RoomRoles.Member,
+                            JoinedAt = now,
+                            LastReadMessageId = room.LastMessageId,
+                        };
+                        room.RoomMembers.Add(member);
                         added.Add(u);
                     }
                 }
@@ -447,16 +584,21 @@ public class RoomsService : IRoomsService
                 await _userConnections.SendToUserAsync(u.Id, json, ct);
             }
 
+            foreach (var u in added)
+            {
+                await BroadcastToRoomAsync(room.Slug, new { type = "member_added", room_slug = room.Slug, username = u.Username, added_by = creatorName }, ct);
+            }
+
             return await GetDtoByIdAsync(userId, room.Id, ct);
         }
 
         public async Task<RoomDto?> RemoveMemberAsync(long userId, string slug, string username, CancellationToken ct)
         {
-            var room = await _db.Rooms.Include(r => r.Members).FirstOrDefaultAsync(r => r.Slug == slug, ct);
+            var room = await _db.Rooms.Include(r => r.RoomMembers).FirstOrDefaultAsync(r => r.Slug == slug, ct);
             if (room is null) return null;
 
-            // Only the creator may remove members.
-            if (room.CreatedBy != userId)
+            // Only the owner may remove members (role "owner"; CreatedBy fallback for legacy rows).
+            if (!IsOwner(room, userId))
                 throw new ApiErrorException(StatusCodes.Status403Forbidden, "only the creator can remove members");
 
             // Cannot remove self (use leave instead)
@@ -472,18 +614,21 @@ public class RoomsService : IRoomsService
             if (userToRemove is null)
                 throw new ApiErrorException(StatusCodes.Status404NotFound, "user not found");
 
-            if (!room.RoomMembers.Any(m => m.UserId == userToRemove.Id))
+            var memberToRemove = room.RoomMembers.FirstOrDefault(m => m.UserId == userToRemove.Id);
+            if (memberToRemove is null)
                 throw new ApiErrorException(StatusCodes.Status404NotFound, "user is not a member of this room");
 
-            room.Members.Remove(userToRemove);
+            _db.RoomMembers.Remove(memberToRemove);
             await _db.SaveChangesAsync(ct);
+
+            await BroadcastToRoomAsync(room.Slug, new { type = "member_removed", room_slug = room.Slug, username = userToRemove.Username }, ct);
 
             return await GetDtoByIdAsync(userId, room.Id, ct);
         }
 
         public async Task<bool> LeaveAsync(long userId, string slug, CancellationToken ct)
         {
-            var room = await _db.Rooms.Include(r => r.Members).FirstOrDefaultAsync(r => r.Slug == slug, ct);
+            var room = await _db.Rooms.Include(r => r.RoomMembers).ThenInclude(m => m.User).FirstOrDefaultAsync(r => r.Slug == slug, ct);
             if (room is null) return false;
 
             var user = await _db.Users.FirstOrDefaultAsync(u => u.Id == userId, ct);
@@ -497,29 +642,48 @@ public class RoomsService : IRoomsService
                 return true;
             }
 
-            if (!room.RoomMembers.Any(m => m.UserId == userId))
+            var member = room.RoomMembers.FirstOrDefault(m => m.UserId == userId);
+            if (member is null)
                 return false;
 
-            room.Members.Remove(user);
+            var wasOwner = IsOwner(room, userId);
+            _db.RoomMembers.Remove(member);
+            room.RoomMembers.Remove(member);
+
+            string? newOwnerUsername = null;
+            if (wasOwner)
+            {
+                // Ownership transfers to the earliest-joined remaining member;
+                // an owner leaving an empty room deletes the room.
+                var successor = room.RoomMembers
+                    .OrderBy(m => m.JoinedAt)
+                    .ThenBy(m => m.User.Username)
+                    .FirstOrDefault();
+                if (successor is null)
+                {
+                    _db.Rooms.Remove(room);
+                    await _db.SaveChangesAsync(ct);
+                    return true;
+                }
+                successor.Role = RoomRoles.Owner;
+                room.CreatedBy = successor.UserId;
+                newOwnerUsername = successor.User.Username;
+            }
+
             await _db.SaveChangesAsync(ct);
 
-            // If creator leaves and room has no members, delete it
-            if (room.CreatedBy == userId && room.RoomMembers.Count == 0)
-            {
-                _db.Rooms.Remove(room);
-                await _db.SaveChangesAsync(ct);
-            }
+            await BroadcastToRoomAsync(room.Slug, new { type = "member_left", room_slug = room.Slug, username = user.Username, new_owner_username = newOwnerUsername }, ct);
 
             return true;
         }
 
         public async Task<bool> DeleteAsync(long userId, string slug, CancellationToken ct)
         {
-            var room = await _db.Rooms.Include(r => r.Members).FirstOrDefaultAsync(r => r.Slug == slug, ct);
+            var room = await _db.Rooms.Include(r => r.RoomMembers).FirstOrDefaultAsync(r => r.Slug == slug, ct);
             if (room is null) return false;
 
-            // Only the creator may delete the room.
-            if (room.CreatedBy != userId)
+            // Only the owner may delete the room (role "owner"; CreatedBy fallback for legacy rows).
+            if (!IsOwner(room, userId))
                 throw new ApiErrorException(StatusCodes.Status403Forbidden, "only the creator can delete the room");
 
             _db.Rooms.Remove(room);
@@ -600,35 +764,400 @@ public class RoomsService : IRoomsService
             })
             .FirstAsync(ct);
 
-    // Step 3: New methods - implemented below
+    // Step 3 Part C: paged room list with last-message preview + unread counts.
+    // Only rooms the caller is a MEMBER of (the sidebar list); public rooms the
+    // caller has not joined are discoverable via DiscoverAsync instead.
+    // Order: most recent activity first ((LastMessageAt ?? CreatedAt) desc, Id desc).
+    // Cursor is an opaque Base64 "<ticks>:<id>" keyset cursor.
     public async Task<RoomListResponseDto> ListWithPreviewAsync(long userId, string? cursor, int limit, CancellationToken ct)
     {
-        throw new NotImplementedException("Part C - to be implemented");
+        limit = ClampLimit(limit);
+        var after = DecodeCursor(cursor);
+
+        var query = _db.Rooms.AsNoTracking()
+            .Where(r => r.RoomMembers.Any(m => m.UserId == userId));
+        if (after is not null)
+        {
+            var (at, id) = after.Value;
+            query = query.Where(r => (r.LastMessageAt ?? r.CreatedAt) < at
+                || ((r.LastMessageAt ?? r.CreatedAt) == at && r.Id < id));
+        }
+
+        var rooms = await query
+            .OrderByDescending(r => r.LastMessageAt ?? r.CreatedAt)
+            .ThenByDescending(r => r.Id)
+            .Take(limit + 1)
+            .ToListAsync(ct);
+
+        var hasMore = rooms.Count > limit;
+        var page = hasMore ? rooms.Take(limit).ToList() : rooms;
+
+        var items = new List<RoomListItemDto>();
+        foreach (var room in page)
+            items.Add(await BuildListItemAsync(userId, room, ct));
+
+        return new RoomListResponseDto
+        {
+            Items = items,
+            NextCursor = hasMore && page.Count > 0
+                ? EncodeCursor(page[^1].LastMessageAt ?? page[^1].CreatedAt, page[^1].Id)
+                : null,
+        };
     }
 
+    // Step 3 Part A: owner-only room update (name / description / tags).
+    // The slug intentionally does NOT change on rename (stable URLs + WS groups).
     public async Task<RoomDto?> UpdateAsync(long userId, string slug, UpdateRoomRequest req, CancellationToken ct)
     {
-        throw new NotImplementedException("Part A - to be implemented");
+        var room = await _db.Rooms.Include(r => r.RoomMembers).FirstOrDefaultAsync(r => r.Slug == slug, ct);
+        if (room is null) return null;
+
+        if (room.RoomType == RoomTypes.Direct)
+            throw new ApiErrorException(StatusCodes.Status400BadRequest, "cannot update a direct room");
+
+        if (!IsOwner(room, userId))
+            throw new ApiErrorException(StatusCodes.Status403Forbidden, "only the owner can update this room");
+
+        if (req.Name is not null)
+        {
+            var name = req.Name.Trim();
+            if (name.Length == 0)
+                ThrowValidation("name", "This field is required.");
+            if (name.Length > 100)
+                ThrowValidation("name", "Name must be at most 100 characters.");
+            if (!string.Equals(name, room.Name, StringComparison.Ordinal) &&
+                await _db.Rooms.AnyAsync(r => r.Name == name && r.Id != room.Id, ct))
+                ThrowValidation("name", "room with this name already exists.");
+            room.Name = name;
+        }
+
+        if (req.Description is not null)
+            room.Description = ValidateDescription(req.Description);
+
+        if (req.Tags is not null)
+            room.Tags = NormalizeTags(req.Tags);
+
+        await _db.SaveChangesAsync(ct);
+
+        await BroadcastToRoomAsync(room.Slug, new
+        {
+            type = "room_updated",
+            room_slug = room.Slug,
+            room = new
+            {
+                id = room.Id,
+                name = room.Name,
+                slug = room.Slug,
+                type = room.RoomType,
+                description = room.Description,
+                tags = ParseTags(room.Tags),
+            },
+        }, ct);
+
+        return await GetDtoByIdAsync(userId, room.Id, ct);
     }
 
+    // Step 3 Part D: join a PUBLIC room (idempotent) and return its list item.
+    // Private/direct rooms return null (-> 404, never leaked).
     public async Task<RoomListItemDto?> JoinAndGetRoomAsync(long userId, string slug, CancellationToken ct)
     {
-        throw new NotImplementedException("Part D - to be implemented");
+        var room = await _db.Rooms.AsNoTracking().FirstOrDefaultAsync(r => r.Slug == slug, ct);
+        if (room is null || room.RoomType != RoomTypes.Public) return null;
+
+        var isMember = await _db.RoomMembers.AsNoTracking()
+            .AnyAsync(m => m.RoomId == room.Id && m.UserId == userId, ct);
+        if (!isMember)
+        {
+            _db.RoomMembers.Add(new RoomMember
+            {
+                RoomId = room.Id,
+                UserId = userId,
+                Role = RoomRoles.Member,
+                JoinedAt = DateTime.UtcNow,
+                LastReadMessageId = room.LastMessageId,
+            });
+            await _db.SaveChangesAsync(ct);
+
+            var username = await _db.Users.AsNoTracking()
+                .Where(u => u.Id == userId).Select(u => u.Username).FirstOrDefaultAsync(ct);
+            await BroadcastToRoomAsync(room.Slug, new { type = "member_joined", room_slug = room.Slug, username }, ct);
+        }
+
+        var fresh = await _db.Rooms.AsNoTracking().FirstAsync(r => r.Id == room.Id, ct);
+        return await BuildListItemAsync(userId, fresh, ct);
     }
 
+    // Step 3 Part B: advance the caller's read pointer (monotonic; never regresses).
     public async Task<MarkReadResponseDto?> MarkReadAsync(long userId, string slug, long upToMessageId, CancellationToken ct)
     {
-        throw new NotImplementedException("Part B - to be implemented");
+        if (upToMessageId <= 0)
+            ThrowValidation("up_to_message_id", "Must be a positive message id.");
+
+        var room = await _db.Rooms.AsNoTracking().FirstOrDefaultAsync(r => r.Slug == slug, ct);
+        if (room is null) return null;
+
+        var member = await _db.RoomMembers.FirstOrDefaultAsync(m => m.RoomId == room.Id && m.UserId == userId, ct);
+        if (member is null) return null; // non-member: hide the room (404)
+
+        var inRoom = await _db.Messages.AsNoTracking()
+            .AnyAsync(m => m.Id == upToMessageId && m.RoomId == room.Id, ct);
+        if (!inRoom)
+            ThrowValidation("up_to_message_id", "Message not found in this room.");
+
+        if (upToMessageId > (member.LastReadMessageId ?? 0))
+        {
+            member.LastReadMessageId = upToMessageId;
+            await _db.SaveChangesAsync(ct);
+        }
+
+        var unread = await CountUnreadAsync(room.Id, userId, member.LastReadMessageId, ct);
+
+        var username = await _db.Users.AsNoTracking()
+            .Where(u => u.Id == userId).Select(u => u.Username).FirstOrDefaultAsync(ct);
+        await BroadcastToRoomAsync(room.Slug, new
+        {
+            type = "messages_read",
+            room_slug = room.Slug,
+            username,
+            up_to_message_id = member.LastReadMessageId ?? 0,
+            unread_count = unread,
+        }, ct);
+
+        return new MarkReadResponseDto { UnreadCount = unread };
     }
 
+    // Step 3 Part D: discover public rooms the caller has not joined yet.
+    // Optional q matches name/description/tags (case-insensitive substring).
+    // Order: newest first (CreatedAt desc, Id desc); keyset cursor like Part C.
     public async Task<DiscoverResponseDto> DiscoverAsync(long userId, string? q, string? cursor, int limit, CancellationToken ct)
     {
-        throw new NotImplementedException("Part D - to be implemented");
+        limit = ClampLimit(limit);
+        var after = DecodeCursor(cursor);
+        var term = q?.Trim().ToLowerInvariant() ?? "";
+
+        var query = _db.Rooms.AsNoTracking()
+            .Where(r => r.RoomType == RoomTypes.Public && !r.RoomMembers.Any(m => m.UserId == userId));
+        if (term.Length > 0)
+        {
+            query = query.Where(r => r.Name.ToLower().Contains(term)
+                || (r.Description != null && r.Description.ToLower().Contains(term))
+                || (r.Tags != null && r.Tags.ToLower().Contains(term)));
+        }
+        if (after is not null)
+        {
+            var (at, id) = after.Value;
+            query = query.Where(r => r.CreatedAt < at || (r.CreatedAt == at && r.Id < id));
+        }
+
+        var pageRooms = await query
+            .OrderByDescending(r => r.CreatedAt)
+            .ThenByDescending(r => r.Id)
+            .Take(limit + 1)
+            .ToListAsync(ct);
+
+        var hasMore = pageRooms.Count > limit;
+        var page = hasMore ? pageRooms.Take(limit).ToList() : pageRooms;
+
+        var items = new List<DiscoverRoomDto>();
+        foreach (var room in page)
+        {
+            items.Add(new DiscoverRoomDto
+            {
+                Name = room.Name,
+                Slug = room.Slug,
+                Description = room.Description,
+                Tags = ParseTags(room.Tags),
+                MemberCount = await _db.RoomMembers.AsNoTracking().CountAsync(m => m.RoomId == room.Id, ct),
+                MemberPreviews = await GetMemberPreviewsAsync(room.Id, userId, ct),
+                CreatedAt = room.CreatedAt,
+            });
+        }
+
+        return new DiscoverResponseDto
+        {
+            Items = items,
+            NextCursor = hasMore && page.Count > 0 ? EncodeCursor(page[^1].CreatedAt, page[^1].Id) : null,
+        };
     }
 
+    // Step 3 Part E: paged member list (owner first, then joined-at, then username).
+    // Cursor is the last returned username (usernames are unique).
     public async Task<RoomMembersResponseDto?> GetMembersAsync(long userId, string slug, string? cursor, int limit, CancellationToken ct)
     {
-        throw new NotImplementedException("Part E - to be implemented");
+        limit = ClampLimit(limit);
+
+        var room = await _access.GetAccessibleRoomBySlugAsync(userId, slug, ct);
+        if (room is null) return null;
+
+        var members = await _db.RoomMembers.AsNoTracking()
+            .Include(m => m.User).ThenInclude(u => u.Profile)
+            .Include(m => m.User).ThenInclude(u => u.Settings)
+            .Where(m => m.RoomId == room.Id)
+            .ToListAsync(ct);
+
+        var ordered = members
+            .OrderBy(m => m.Role == RoomRoles.Owner ? 0 : 1)
+            .ThenBy(m => m.JoinedAt)
+            .ThenBy(m => m.User.Username)
+            .ToList();
+
+        var start = 0;
+        if (!string.IsNullOrWhiteSpace(cursor))
+        {
+            var idx = ordered.FindIndex(m => string.Equals(m.User.Username, cursor, StringComparison.OrdinalIgnoreCase));
+            if (idx < 0)
+                ThrowValidation("cursor", "Invalid cursor.");
+            start = idx + 1;
+        }
+
+        var page = ordered.Skip(start).Take(limit + 1).ToList();
+        var hasMore = page.Count > limit;
+        if (hasMore) page = page.Take(limit).ToList();
+
+        var items = page.Select(m => new RoomMemberDto
+        {
+            Username = m.User.Username,
+            DisplayName = string.IsNullOrEmpty(m.User.DisplayName) ? m.User.Username : m.User.DisplayName,
+            AvatarUrl = m.User.Profile?.AvatarUrl ?? "",
+            Role = m.Role,
+            JoinedAt = m.JoinedAt,
+            IsOnline = m.UserId == userId
+                ? (m.User.Profile?.IsOnline ?? false)
+                : ((m.User.Settings?.ShowOnline ?? true) ? (bool?)(m.User.Profile?.IsOnline ?? false) : null),
+        }).ToList();
+
+        return new RoomMembersResponseDto
+        {
+            Items = items,
+            NextCursor = hasMore && items.Count > 0 ? items[^1].Username : null,
+        };
+    }
+
+    private async Task<int> CountUnreadAsync(long roomId, long userId, long? lastReadMessageId, CancellationToken ct)
+        => await _db.Messages.AsNoTracking().CountAsync(
+            m => m.RoomId == roomId && m.Id > (lastReadMessageId ?? 0) && m.SenderId != userId, ct);
+
+    private async Task<LastMessagePreviewDto?> BuildLastMessagePreviewAsync(Room room, CancellationToken ct)
+    {
+        if (room.LastMessageId is null) return null;
+
+        var message = await _db.Messages.AsNoTracking()
+            .Include(m => m.Sender)
+            .FirstOrDefaultAsync(m => m.Id == room.LastMessageId.Value && m.RoomId == room.Id, ct);
+        if (message is null) return null;
+
+        var attachments = await _db.MessageAttachments.AsNoTracking()
+            .Include(a => a.File)
+            .Where(a => a.MessageId == message.Id)
+            .ToListAsync(ct);
+
+        string kind;
+        string preview;
+        if (message.MessageType == "call_log")
+        {
+            kind = "call_log";
+            preview = TruncatePreview(message.Content, 120);
+        }
+        else if (string.IsNullOrWhiteSpace(message.Content) && attachments.Any(a => a.File != null && a.File.DetectedMime.StartsWith("audio/", StringComparison.OrdinalIgnoreCase)))
+        {
+            kind = "voice";
+            preview = TruncatePreview(attachments[0].OriginalName, 120);
+        }
+        else if (string.IsNullOrWhiteSpace(message.Content) && attachments.Count > 0)
+        {
+            kind = "file";
+            preview = TruncatePreview(attachments[0].OriginalName, 120);
+        }
+        else
+        {
+            kind = "text";
+            preview = TruncatePreview(message.Content, 120);
+        }
+
+        return new LastMessagePreviewDto
+        {
+            Id = message.Id,
+            Kind = kind,
+            Preview = preview,
+            SenderUsername = message.Sender?.Username ?? "",
+            SenderDisplayName = message.Sender is not null && !string.IsNullOrEmpty(message.Sender.DisplayName)
+                ? message.Sender.DisplayName
+                : message.Sender?.Username ?? "",
+            CreatedAt = message.Timestamp,
+        };
+    }
+
+    private async Task<List<MemberPreviewDto>> GetMemberPreviewsAsync(long roomId, long userId, CancellationToken ct)
+    {
+        var members = await _db.RoomMembers.AsNoTracking()
+            .Include(m => m.User).ThenInclude(u => u.Profile)
+            .Where(m => m.RoomId == roomId)
+            .OrderBy(m => m.JoinedAt)
+            .ThenBy(m => m.User.Username)
+            .ToListAsync(ct);
+
+        var selected = members.Where(m => m.UserId != userId).Take(3).ToList();
+        if (selected.Count == 0)
+            selected = members.Take(3).ToList();
+
+        return selected.Select(m => new MemberPreviewDto
+        {
+            Username = m.User.Username,
+            DisplayName = string.IsNullOrEmpty(m.User.DisplayName) ? m.User.Username : m.User.DisplayName,
+            AvatarUrl = m.User.Profile?.AvatarUrl ?? "",
+        }).ToList();
+    }
+
+    private async Task<PeerDto?> GetPeerAsync(long roomId, long userId, CancellationToken ct)
+    {
+        var member = await _db.RoomMembers.AsNoTracking()
+            .Include(m => m.User).ThenInclude(u => u.Profile)
+            .Include(m => m.User).ThenInclude(u => u.Settings)
+            .FirstOrDefaultAsync(m => m.RoomId == roomId && m.UserId != userId, ct);
+        if (member is null) return null;
+
+        var showOnline = member.User.Settings?.ShowOnline ?? true;
+        return new PeerDto
+        {
+            Username = member.User.Username,
+            DisplayName = string.IsNullOrEmpty(member.User.DisplayName) ? member.User.Username : member.User.DisplayName,
+            AvatarUrl = member.User.Profile?.AvatarUrl ?? "",
+            IsOnline = showOnline ? (member.User.Profile?.IsOnline ?? false) : null,
+        };
+    }
+
+    // Builds a RoomListItemDto for a (no-tracking) room entity from the caller's POV.
+    private async Task<RoomListItemDto> BuildListItemAsync(long userId, Room room, CancellationToken ct)
+    {
+        var member = await _db.RoomMembers.AsNoTracking()
+            .FirstOrDefaultAsync(m => m.RoomId == room.Id && m.UserId == userId, ct);
+
+        var isDirect = room.RoomType == RoomTypes.Direct;
+        PeerDto? peer = null;
+        var name = room.Name;
+        if (isDirect)
+        {
+            peer = await GetPeerAsync(room.Id, userId, ct);
+            name = peer?.Username ?? room.Name;
+        }
+
+        return new RoomListItemDto
+        {
+            Id = room.Id,
+            Name = name,
+            Slug = room.Slug,
+            Type = room.RoomType,
+            Description = room.Description,
+            Tags = ParseTags(room.Tags),
+            CreatedAt = room.CreatedAt,
+            MemberCount = await _db.RoomMembers.AsNoTracking().CountAsync(m => m.RoomId == room.Id, ct),
+            Role = member?.Role ?? RoomRoles.Member,
+            LastMessage = await BuildLastMessagePreviewAsync(room, ct),
+            LastMessageAt = room.LastMessageAt,
+            UnreadCount = member is null ? 0 : await CountUnreadAsync(room.Id, userId, member.LastReadMessageId, ct),
+            Peer = peer,
+            MemberPreviews = isDirect ? new List<MemberPreviewDto>() : await GetMemberPreviewsAsync(room.Id, userId, ct),
+        };
     }
 }
 
@@ -702,6 +1231,22 @@ public class MessagesService : IMessagesService
             _db.MessageAttachments.RemoveRange(attachments);
             _db.Messages.Remove(message);
             await _db.SaveChangesAsync(ct);
+
+            // Step 3: keep the room's last-message pointer on the latest remaining
+            // message (same transaction; null when the room is now empty).
+            if (room is not null)
+            {
+                var latest = await _db.Messages.AsNoTracking()
+                    .Where(m => m.RoomId == room.Id)
+                    .OrderByDescending(m => m.Timestamp)
+                    .ThenByDescending(m => m.Id)
+                    .Select(m => new { m.Id, m.Timestamp })
+                    .FirstOrDefaultAsync(ct);
+                room.LastMessageId = latest?.Id;
+                room.LastMessageAt = latest?.Timestamp;
+                await _db.SaveChangesAsync(ct);
+            }
+
             await tx.CommitAsync(ct);
         }
         catch (DbUpdateConcurrencyException)

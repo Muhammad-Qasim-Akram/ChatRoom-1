@@ -120,8 +120,8 @@ public sealed class CallsService : ICallsService
 
         var roomMembers = await _db.Rooms.AsNoTracking()
             .Where(candidate => candidate.Id == room.Id)
-            .SelectMany(candidate => candidate.Members)
-            .Select(member => new { member.Id, member.Username })
+            .SelectMany(candidate => candidate.RoomMembers)
+            .Select(member => new { Id = member.UserId, Username = member.User.Username })
             .ToListAsync(ct);
         var caller = roomMembers.FirstOrDefault(member => member.Id == userId);
         if (caller is null)
@@ -755,6 +755,20 @@ public sealed class CallsService : ICallsService
         };
         _db.Messages.Add(log);
         await _db.SaveChangesAsync(ct);
+
+        // Step 3: call-log messages also advance the room's last-message pointer
+        // (and the starter's read pointer), so previews show kind "call_log".
+        var trackedRoom = await _db.Rooms.FirstOrDefaultAsync(r => r.Id == call.RoomId, ct);
+        if (trackedRoom is not null)
+        {
+            trackedRoom.LastMessageId = log.Id;
+            trackedRoom.LastMessageAt = log.Timestamp;
+        }
+        var starterMember = await _db.RoomMembers.FirstOrDefaultAsync(m => m.RoomId == call.RoomId && m.UserId == call.StartedBy, ct);
+        if (starterMember is not null)
+            starterMember.LastReadMessageId = log.Id;
+        await _db.SaveChangesAsync(ct);
+
         await transaction.CommitAsync(ct);
 
         var ended = new

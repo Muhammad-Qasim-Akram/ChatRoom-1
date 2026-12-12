@@ -25,6 +25,16 @@ public class RoomsController : ControllerBase
     public async Task<ActionResult<List<RoomDto>>> List(CancellationToken ct)
         => Ok(await _rooms.ListAsync(UserId(User), ct));
 
+    // Step 3 Part C: sidebar list with previews/unread (literal route wins over {slug}).
+    [HttpGet("preview")]
+    public async Task<ActionResult<RoomListResponseDto>> ListWithPreview([FromQuery] string? cursor, [FromQuery] int limit = 20, CancellationToken ct = default)
+        => Ok(await _rooms.ListWithPreviewAsync(UserId(User), cursor, limit, ct));
+
+    // Step 3 Part D: discover public rooms the caller has not joined.
+    [HttpGet("discover")]
+    public async Task<ActionResult<DiscoverResponseDto>> Discover([FromQuery] string? q, [FromQuery] string? cursor, [FromQuery] int limit = 20, CancellationToken ct = default)
+        => Ok(await _rooms.DiscoverAsync(UserId(User), q, cursor, limit, ct));
+
     [HttpPost]
     public async Task<ActionResult<RoomDto>> Create([FromBody] CreateRoomRequest req, CancellationToken ct)
     {
@@ -67,9 +77,40 @@ public class RoomsController : ControllerBase
         return room is null ? NotFound(new { detail = "Not found." }) : Ok(room);
     }
 
+    // Step 3 Part A: owner-only update (name/description/tags). Slug is stable.
+    [HttpPatch("{slug}")]
+    public async Task<ActionResult<RoomDto>> Update(string slug, [FromBody] UpdateRoomRequest req, CancellationToken ct)
+    {
+        var room = await _rooms.UpdateAsync(UserId(User), slug, req, ct);
+        return room is null ? NotFound(new { detail = "Not found." }) : Ok(room);
+    }
+
+    // Step 3 Part B: advance caller's read pointer up to a message in this room.
+    [HttpPost("{slug}/read")]
+    [HttpPost("{slug}/mark-read")]
+    public async Task<ActionResult<MarkReadResponseDto>> MarkRead(string slug, [FromBody] MarkReadRequest req, CancellationToken ct)
+    {
+        var result = await _rooms.MarkReadAsync(UserId(User), slug, req.UpToMessageId, ct);
+        return result is null ? NotFound(new { detail = "Not found." }) : Ok(result);
+    }
+
+    // Step 3 Part E: paged member list (owner first).
+    [HttpGet("{slug}/members")]
+    public async Task<ActionResult<RoomMembersResponseDto>> Members(string slug, [FromQuery] string? cursor, [FromQuery] int limit = 20, CancellationToken ct = default)
+    {
+        var result = await _rooms.GetMembersAsync(UserId(User), slug, cursor, limit, ct);
+        return result is null ? NotFound(new { detail = "Not found." }) : Ok(result);
+    }
+
     [HttpPost("{slug}/join")]
     public async Task<IActionResult> Join(string slug, CancellationToken ct)
     {
+        // Step 3 Part D: public rooms join idempotently and return the room item.
+        var room = await _rooms.JoinAndGetRoomAsync(UserId(User), slug, ct);
+        if (room is not null)
+            return Ok(new { message = $"joined {room.Name}", room });
+
+        // Legacy path: already-member private/direct rooms.
         var message = await _rooms.JoinAsync(UserId(User), slug, ct);
         return message is null
             ? NotFound(new { error = "room not found" })

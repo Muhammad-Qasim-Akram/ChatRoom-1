@@ -43,8 +43,8 @@ public class RealtimeServiceTests
             new UserProfile { UserId = b.Id, LastSeen = DateTime.UtcNow });
 
         var room = new Room { Name = "General", Slug = "general", CreatedAt = DateTime.UtcNow };
-        room.Members.Add(a);
-        room.Members.Add(b);
+        room.RoomMembers.Add(new RoomMember { User = a, Role = RoomRoles.Owner, JoinedAt = DateTime.UtcNow });
+        room.RoomMembers.Add(new RoomMember { User = b, Role = RoomRoles.Member, JoinedAt = DateTime.UtcNow });
         db.Rooms.Add(room);
         await db.SaveChangesAsync();
 
@@ -100,6 +100,24 @@ public class RealtimeServiceTests
 
         await svc.SetOnlineAsync(a, false, CancellationToken.None);
         Assert.False(await db.UserProfiles.Where(p => p.UserId == a.Id).Select(p => p.IsOnline).FirstAsync());
+    }
+
+    [Fact]
+    public async Task SaveMessage_AdvancesLastMessagePointer_AndSenderReadPointer()
+    {
+        var (svc, db, a, b, room) = await SeedAsync();
+
+        await svc.SaveMessageAsync(a, room, "one", Array.Empty<IncomingAttachment>(), CancellationToken.None);
+        await svc.SaveMessageAsync(b, room, "two", Array.Empty<IncomingAttachment>(), CancellationToken.None);
+
+        var trackedRoom = await db.Rooms.AsNoTracking().FirstAsync(r => r.Id == room.Id);
+        var lastId = await db.Messages.MaxAsync(m => m.Id);
+        Assert.Equal(lastId, trackedRoom.LastMessageId);
+        Assert.NotNull(trackedRoom.LastMessageAt);
+
+        // Each sender's read pointer is at their own latest message only.
+        Assert.Equal(lastId - 1, await db.RoomMembers.Where(m => m.RoomId == room.Id && m.UserId == a.Id).Select(m => m.LastReadMessageId).FirstAsync());
+        Assert.Equal(lastId, await db.RoomMembers.Where(m => m.RoomId == room.Id && m.UserId == b.Id).Select(m => m.LastReadMessageId).FirstAsync());
     }
 
     [Fact]

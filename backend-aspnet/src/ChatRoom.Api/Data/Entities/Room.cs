@@ -40,11 +40,6 @@ public class Room
     public ICollection<Message> Messages { get; set; } = new List<Message>();          // related_name='messages'
     public ICollection<Notification> Notifications { get; set; } = new List<Notification>(); // related_name='notifications'
 
-    // Helper for backwards compatibility during migration - returns Users via RoomMembers
-    // TODO: Remove after all code migrated to RoomMembers
-    [System.ComponentModel.DataAnnotations.Schema.NotMapped]
-    public ICollection<User> Members => RoomMembers.Select(rm => rm.User).ToList();
-
     // Helper to get tags as list (parsed from comma-separated string)
     public List<string> TagList => string.IsNullOrWhiteSpace(Tags) 
         ? new List<string>() 
