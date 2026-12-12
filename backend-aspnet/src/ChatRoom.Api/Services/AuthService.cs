@@ -24,7 +24,7 @@ public interface IAuthService
     Task ResendVerificationAsync(ResendVerificationRequest request, CancellationToken ct);
     Task ForgotPasswordAsync(ForgotPasswordRequest request, string? clientIp, CancellationToken ct);
     Task ResetPasswordAsync(ResetPasswordRequest request, CancellationToken ct);
-    Task ChangePasswordAsync(long userId, ChangePasswordRequest request, CancellationToken ct);
+    Task<TokenResponse> ChangePasswordAsync(long userId, ChangePasswordRequest request, string? clientIp, string? userAgent, CancellationToken ct);
     Task<UsernameAvailableResponse> CheckUsernameAvailableAsync(string username, CancellationToken ct);
     
     // New signup flow
@@ -46,6 +46,7 @@ public class AuthService : IAuthService
     private readonly SignupOptions _signupOptions;
     private readonly PasswordResetOptions _passwordResetOptions;
     private readonly ILogger<AuthService> _logger;
+    private readonly ITokenVersionCache _tokenVersionCache;
 
     // Top 1000 common passwords (truncated for brevity - in production use full list)
     private static readonly HashSet<string> CommonPasswords = new(StringComparer.OrdinalIgnoreCase)
@@ -70,7 +71,8 @@ public class AuthService : IAuthService
         IOptions<AuthOptions> authOptions,
         IOptions<SignupOptions> signupOptions,
         IOptions<PasswordResetOptions> passwordResetOptions,
-        ILogger<AuthService> logger)
+        ILogger<AuthService> logger,
+        ITokenVersionCache tokenVersionCache)
     {
         _db = db;
         _hasher = hasher;
@@ -80,6 +82,7 @@ public class AuthService : IAuthService
         _signupOptions = signupOptions.Value;
         _passwordResetOptions = passwordResetOptions.Value;
         _logger = logger;
+        _tokenVersionCache = tokenVersionCache;
     }
 
     public async Task<UserResponse> RegisterAsync(RegisterRequest request, string? clientIp, string? userAgent, CancellationToken ct)
@@ -311,46 +314,36 @@ public class AuthService : IAuthService
         var ip = clientIp ?? "unknown";
         var user = await _db.Users.FirstOrDefaultAsync(u => u.NormalizedEmail == normEmail, ct);
 
-        // ALWAYS record the request for rate limiting (including unknown emails to prevent enumeration)
-        var resetRequest = new PasswordResetRequest
-        {
-            EmailNormalized = normEmail,
-            Ip = ip,
-            CreatedAt = DateTime.UtcNow,
-        };
-        _db.PasswordResetRequests.Add(resetRequest);
-
-        // Check per-email cooldown (60 seconds)
+        // Check per-email cooldown (60 seconds) - only counts requests that actually sent email
         var cooldownCutoff = DateTime.UtcNow.AddSeconds(-_passwordResetOptions.CooldownSeconds);
-        var recentRequest = await _db.PasswordResetRequests
+        var recentSentRequest = await _db.PasswordResetRequests
             .Where(r => r.EmailNormalized == normEmail && r.CreatedAt >= cooldownCutoff)
             .OrderByDescending(r => r.CreatedAt)
             .FirstOrDefaultAsync(ct);
 
-        if (recentRequest is not null && recentRequest.Id != resetRequest.Id)
+        if (recentSentRequest is not null)
         {
             // Within cooldown - don't send email, but still return identical 200
-            await _db.SaveChangesAsync(ct);
             return;
         }
 
-        // Check per-email daily limit (5 per 24 hours)
+        // Check per-email daily limit (5 per 24 hours) - only counts sent emails
+        // Fix off-by-one: >= means 5th request is allowed, 6th is blocked
         var dayAgo = DateTime.UtcNow.AddHours(-24);
-        var dailyCount = await _db.PasswordResetRequests
+        var dailySentCount = await _db.PasswordResetRequests
             .Where(r => r.EmailNormalized == normEmail && r.CreatedAt >= dayAgo)
             .CountAsync(ct);
 
-        if (dailyCount > _passwordResetOptions.MaxRequestsPerEmailPerDay)
+        if (dailySentCount >= _passwordResetOptions.MaxRequestsPerEmailPerDay)
         {
             // Over daily limit - don't send email, but still return identical 200
-            await _db.SaveChangesAsync(ct);
             return;
         }
 
         // No user found - don't send email but still return identical 200
+        // Note: Unknown emails are NOT recorded, so they don't count toward limits
         if (user is null)
         {
-            await _db.SaveChangesAsync(ct);
             return;
         }
 
@@ -368,6 +361,16 @@ public class AuthService : IAuthService
         };
 
         _db.EmailTokens.Add(token);
+
+        // Record this request (email will be sent, so it counts toward limits)
+        var resetRequest = new PasswordResetRequest
+        {
+            EmailNormalized = normEmail,
+            Ip = ip,
+            CreatedAt = DateTime.UtcNow,
+        };
+        _db.PasswordResetRequests.Add(resetRequest);
+
         await _db.SaveChangesAsync(ct);
 
         // Send reset email - use fragment format like signup
@@ -456,7 +459,7 @@ public class AuthService : IAuthService
         }, ct);
     }
 
-    public async Task ChangePasswordAsync(long userId, ChangePasswordRequest request, CancellationToken ct)
+    public async Task<TokenResponse> ChangePasswordAsync(long userId, ChangePasswordRequest request, string? clientIp, string? userAgent, CancellationToken ct)
     {
         ValidatePassword(request.NewPassword, "", "");
 
@@ -472,10 +475,7 @@ public class AuthService : IAuthService
         // Update password
         user.Password = _hasher.HashPassword(user, request.NewPassword);
 
-        // Revoke ALL refresh tokens (including current - client must re-authenticate)
-        // Note: If ClientId is provided, we keep the current WebSocket open by NOT incrementing
-        // token version. The access token remains valid until expiry (15 min max).
-        // Other sessions' refresh tokens are revoked, and their WebSockets are closed.
+        // Revoke ALL refresh tokens (including current session's old token)
         var refreshTokens = await _db.RefreshTokens
             .Where(t => t.UserId == userId && t.RevokedAt == null)
             .ToListAsync(ct);
@@ -484,17 +484,23 @@ public class AuthService : IAuthService
 
         await _db.SaveChangesAsync(ct);
 
-        // If ClientId provided: keep current session alive (don't increment token version)
-        // Close all other sessions' WebSockets
-        // If ClientId not provided: increment token version (secure fallback - closes all)
-        if (!string.IsNullOrWhiteSpace(request.ClientId))
-        {
-            await _tokens.CloseOtherSessionsAsync(userId, request.ClientId, ct);
-        }
-        else
-        {
-            await _tokens.IncrementTokenVersionAsync(userId, ct);
-        }
+        // ALWAYS increment token version to invalidate all access tokens
+        // This ensures old access tokens (including from other devices) are rejected
+        user.TokenVersion++;
+        await _db.SaveChangesAsync(ct);
+        
+        // Update cache so middleware sees new version immediately
+        await _tokenVersionCache.SetTokenVersionAsync(userId, user.TokenVersion, ct);
+
+        // Close all WebSocket connections except caller's /ws/user socket
+        // Chat-room sockets (/ws/chat/{slug}) have no client_id (only /ws/user does),
+        // so we close ALL chat sockets for this user. The client will reconnect to
+        // active rooms with the new access token. The caller's /ws/user socket stays
+        // open because we exclude it by client_id.
+        await _tokens.CloseOtherSessionsAsync(userId, request.ClientId, ct);
+
+        // Issue new access+refresh pair for current session
+        var tokenResponse = await _tokens.IssueRefreshAsync(user, clientIp, userAgent, ct);
 
         // Send password changed notification
         var (subject, htmlBody, textBody) = EmailTemplates.PasswordChanged(_authOptions.FrontendBaseUrl);
@@ -505,6 +511,8 @@ public class AuthService : IAuthService
             HtmlBody = htmlBody,
             TextBody = textBody,
         }, ct);
+
+        return tokenResponse;
     }
 
     public async Task<UsernameAvailableResponse> CheckUsernameAvailableAsync(string username, CancellationToken ct)
@@ -648,14 +656,26 @@ public class AuthService : IAuthService
             throw new ApiErrorException(StatusCodes.Status429TooManyRequests, "signup_limit_reached", retryAfter);
         }
 
-        // Per-IP safety cap: 10 requests per IP per 24 hours across all emails
+        // Per-IP safety cap: 40 requests per IP per 24 hours across all emails
         var ipDailyCount = await _db.SignupRequests
             .Where(s => s.Ip == ip && s.CreatedAt >= dayAgo)
             .CountAsync(ct);
 
         if (ipDailyCount >= _signupOptions.MaxRequestsPerIpPerDay)
         {
-            throw new ApiErrorException(StatusCodes.Status429TooManyRequests, "signup_limit_reached", 3600);
+            var oldestIpRequest = await _db.SignupRequests
+                .Where(s => s.Ip == ip && s.CreatedAt >= dayAgo)
+                .OrderBy(s => s.CreatedAt)
+                .FirstOrDefaultAsync(ct);
+
+            int retryAfter = 3600;
+            if (oldestIpRequest is not null)
+            {
+                var expiresAtOldest = oldestIpRequest.CreatedAt.AddHours(24);
+                retryAfter = (int)Math.Max(1, (expiresAtOldest - DateTime.UtcNow).TotalSeconds);
+            }
+
+            throw new ApiErrorException(StatusCodes.Status429TooManyRequests, "signup_limit_reached", retryAfter);
         }
 
         // Distinct emails per IP per hour: max 10 distinct emails from same IP in last hour (Fix 5)
@@ -668,7 +688,20 @@ public class AuthService : IAuthService
 
         if (distinctEmailsPerIp >= _signupOptions.MaxDistinctEmailsPerIpPerHour)
         {
-            throw new ApiErrorException(StatusCodes.Status429TooManyRequests, "signup_limit_reached", 3600);
+            // Calculate seconds until oldest request in the hour window leaves
+            var oldestInHour = await _db.SignupRequests
+                .Where(s => s.Ip == ip && s.CreatedAt >= hourAgo)
+                .OrderBy(s => s.CreatedAt)
+                .FirstOrDefaultAsync(ct);
+
+            int retryAfter = 3600;
+            if (oldestInHour is not null)
+            {
+                var expiresAtOldest = oldestInHour.CreatedAt.AddHours(1);
+                retryAfter = (int)Math.Max(1, (expiresAtOldest - DateTime.UtcNow).TotalSeconds);
+            }
+
+            throw new ApiErrorException(StatusCodes.Status429TooManyRequests, "signup_limit_reached", retryAfter);
         }
 
         // Check if account already exists

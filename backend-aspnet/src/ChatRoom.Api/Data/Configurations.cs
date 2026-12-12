@@ -110,9 +110,18 @@ public class RoomConfiguration : IEntityTypeConfiguration<Room>
         b.Property(r => r.RoomType).HasColumnName("room_type").HasMaxLength(20).HasDefaultValue("public");
         b.Property(r => r.PairKey).HasColumnName("pair_key").HasMaxLength(64);
         b.Property(r => r.CreatedBy).HasColumnName("created_by");
+        
+        // Step 3: Description and tags
+        b.Property(r => r.Description).HasColumnName("description").HasMaxLength(200);
+        b.Property(r => r.Tags).HasColumnName("tags"); // Comma-separated, unbounded but validated in app
+        
+        // Step 3: Last message tracking
+        b.Property(r => r.LastMessageId).HasColumnName("last_message_id");
+        b.Property(r => r.LastMessageAt).HasColumnName("last_message_at");
 
         b.HasIndex(r => r.Name).IsUnique();      // Django unique name
         b.HasIndex(r => r.Slug).IsUnique();      // Django unique slug
+        b.HasIndex(r => r.LastMessageAt);        // Step 3: For sorting room list by recent activity
 
         // Only one direct room per pair: unique on pair_key, but ONLY for direct rows.
         // The filter means the many non-direct rows (pair_key = null) are ignored.
@@ -121,10 +130,39 @@ public class RoomConfiguration : IEntityTypeConfiguration<Room>
             .HasFilter("room_type = 'direct'")
             .HasDatabaseName("IX_chat_room_pair_key_direct");
 
-        // Many-to-many Room <-> User via Django's join table "chat_room_members".
-        b.HasMany(r => r.Members)
-            .WithMany(u => u.Rooms)
-            .UsingEntity(join => join.ToTable("chat_room_members"));
+        // Step 3: Explicit RoomMember join entity (replaces implicit M2M)
+        b.HasMany(r => r.RoomMembers)
+            .WithOne(rm => rm.Room)
+            .HasForeignKey(rm => rm.RoomId)
+            .OnDelete(DeleteBehavior.Cascade);
+    }
+}
+
+public class RoomMemberConfiguration : IEntityTypeConfiguration<RoomMember>
+{
+    public void Configure(EntityTypeBuilder<RoomMember> b)
+    {
+        b.ToTable("chat_room_members");
+        b.HasKey(rm => new { rm.RoomId, rm.UserId });
+        
+        b.Property(rm => rm.RoomId).HasColumnName("room_id");
+        b.Property(rm => rm.UserId).HasColumnName("user_id");
+        b.Property(rm => rm.Role).HasColumnName("role").HasMaxLength(20).HasDefaultValue("member");
+        b.Property(rm => rm.JoinedAt).HasColumnName("joined_at");
+        b.Property(rm => rm.LastReadMessageId).HasColumnName("last_read_message_id");
+
+        b.HasOne(rm => rm.Room)
+            .WithMany(r => r.RoomMembers)
+            .HasForeignKey(rm => rm.RoomId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        b.HasOne(rm => rm.User)
+            .WithMany(u => u.RoomMembers)
+            .HasForeignKey(rm => rm.UserId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        // Index for user's rooms lookup
+        b.HasIndex(rm => rm.UserId);
     }
 }
 
@@ -141,6 +179,10 @@ public class MessageConfiguration : IEntityTypeConfiguration<Message>
         b.Property(m => m.Timestamp).HasColumnName("timestamp");
         b.Property(m => m.MessageType).HasColumnName("message_type").HasMaxLength(20).HasDefaultValue("text");
         b.Property(m => m.CallId).HasColumnName("call_id");
+
+        // Step 3: Indexes for pagination and unread counts
+        b.HasIndex(m => new { m.RoomId, m.Id }).HasDatabaseName("IX_chat_message_room_id_id");
+        b.HasIndex(m => new { m.RoomId, m.Timestamp }).HasDatabaseName("IX_chat_message_room_id_timestamp");
 
         b.HasOne(m => m.Room)
             .WithMany(r => r.Messages)

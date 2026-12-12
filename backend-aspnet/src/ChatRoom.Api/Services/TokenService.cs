@@ -31,17 +31,20 @@ public class TokenService : ITokenService
     private readonly JwtOptions _jwt;
     private readonly IUserConnectionManager _userConnections;
     private readonly IRoomConnectionManager _roomConnections;
+    private readonly ITokenVersionCache _tokenVersionCache;
 
     public TokenService(
         AppDbContext db,
         IOptions<JwtOptions> jwt,
         IUserConnectionManager userConnections,
-        IRoomConnectionManager roomConnections)
+        IRoomConnectionManager roomConnections,
+        ITokenVersionCache tokenVersionCache)
     {
         _db = db;
         _jwt = jwt.Value;
         _userConnections = userConnections;
         _roomConnections = roomConnections;
+        _tokenVersionCache = tokenVersionCache;
     }
 
     public string CreateAccessToken(User user)
@@ -133,6 +136,9 @@ public class TokenService : ITokenService
             user.TokenVersion++;
             await _db.SaveChangesAsync(ct);
         }
+
+        // Update cache so middleware sees new version immediately
+        await _tokenVersionCache.SetTokenVersionAsync(userId, user?.TokenVersion ?? 1, ct);
 
         // Close all WebSocket connections for this user (Fix 4)
         await _userConnections.CloseAllForUserAsync(userId, ct);

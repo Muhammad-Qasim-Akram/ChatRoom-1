@@ -1,6 +1,7 @@
 using ChatRoom.Api.Data.Entities;
 using ChatRoom.Api.Realtime;
 using ChatRoom.Api.Services;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Options;
 using Xunit;
 
@@ -13,7 +14,7 @@ public class TokenServiceTests
         Issuer = "TestIssuer",
         Audience = "TestAudience",
         SigningKey = "test_signing_key_1234567890_abcdefghijklmnop",
-        AccessMinutes = 60,
+        AccessMinutes = 15,
         RefreshDays = 7,
     };
 
@@ -26,7 +27,9 @@ public class TokenServiceTests
         
         var userConnections = new WebSocketUserConnectionManager();
         var roomConnections = new WebSocketRoomConnectionManager();
-        var svc = new TokenService(db, Options.Create(Jwt), userConnections, roomConnections);
+        var cache = new MemoryCache(new MemoryCacheOptions());
+        var tokenVersionCache = new TokenVersionCache(cache, db);
+        var svc = new TokenService(db, Options.Create(Jwt), userConnections, roomConnections, tokenVersionCache);
         return (svc, user);
     }
 

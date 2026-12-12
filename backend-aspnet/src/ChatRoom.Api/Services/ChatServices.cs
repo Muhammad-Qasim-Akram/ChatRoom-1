@@ -35,8 +35,8 @@ public class PrivacyPolicy : IPrivacyPolicy
         // Two users are contacts if they share a direct room
         return await _db.Rooms.AsNoTracking()
             .Where(r => r.RoomType == RoomTypes.Direct &&
-                        r.Members.Any(m => m.Id == userId1) &&
-                        r.Members.Any(m => m.Id == userId2))
+                        r.RoomMembers.Any(m => m.UserId == userId1) &&
+                        r.RoomMembers.Any(m => m.UserId == userId2))
             .AnyAsync(ct);
     }
 
@@ -124,14 +124,20 @@ public class PrivacyPolicy : IPrivacyPolicy
 public interface IRoomsService
 {
     Task<List<RoomDto>> ListAsync(long userId, CancellationToken ct);
+    Task<RoomListResponseDto> ListWithPreviewAsync(long userId, string? cursor, int limit, CancellationToken ct);
     Task<RoomDto> CreateAsync(long userId, CreateRoomRequest req, CancellationToken ct);
     Task<RoomDetailDto?> GetBySlugAsync(long userId, string slug, CancellationToken ct);
+    Task<RoomDto?> UpdateAsync(long userId, string slug, UpdateRoomRequest req, CancellationToken ct);
     Task<string?> JoinAsync(long userId, string slug, CancellationToken ct); // null => room not found / not accessible
+    Task<RoomListItemDto?> JoinAndGetRoomAsync(long userId, string slug, CancellationToken ct);
     Task<RoomDto> AddMembersAsync(long userId, string slug, List<string> usernames, CancellationToken ct);
     Task<RoomDto?> RemoveMemberAsync(long userId, string slug, string username, CancellationToken ct);
     Task<bool> LeaveAsync(long userId, string slug, CancellationToken ct);
     Task<bool> DeleteAsync(long userId, string slug, CancellationToken ct);
     Task<List<UserSearchResultDto>> SearchUsersAsync(long userId, string query, CancellationToken ct);
+    Task<MarkReadResponseDto?> MarkReadAsync(long userId, string slug, long upToMessageId, CancellationToken ct);
+    Task<DiscoverResponseDto> DiscoverAsync(long userId, string? q, string? cursor, int limit, CancellationToken ct);
+    Task<RoomMembersResponseDto?> GetMembersAsync(long userId, string slug, string? cursor, int limit, CancellationToken ct);
 }
 
 public class RoomsService : IRoomsService
@@ -153,19 +159,21 @@ public class RoomsService : IRoomsService
         // Only rooms the user may see: public OR the user is a member.
         // For direct rooms the title is the OTHER user's name (computed per viewer).
         return await _db.Rooms.AsNoTracking()
-            .Where(r => r.RoomType == RoomTypes.Public || r.Members.Any(u => u.Id == userId))
+            .Where(r => r.RoomType == RoomTypes.Public || r.RoomMembers.Any(rm => rm.UserId == userId))
             .OrderBy(r => r.Name)
             .Select(r => new RoomDto
             {
                 Id = r.Id,
                 Name = r.RoomType == RoomTypes.Direct
-                    ? (r.Members.Where(m => m.Id != userId).Select(m => m.Username).FirstOrDefault() ?? r.Name)
+                    ? (r.RoomMembers.Where(m => m.UserId != userId).Select(m => m.User.Username).FirstOrDefault() ?? r.Name)
                     : r.Name,
                 Slug = r.Slug,
                 CreatedAt = r.CreatedAt,
                 Type = r.RoomType,
                 MessageCount = r.Messages.Count,
-                MembersCount = r.Members.Count,
+                MembersCount = r.RoomMembers.Count,
+                Description = r.Description,
+                Tags = r.Tags != null ? r.Tags.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList() : new List<string>(),
             })
             .ToListAsync(ct);
     }
@@ -347,7 +355,7 @@ public class RoomsService : IRoomsService
             ?? throw new UnauthorizedException("User not found");
 
         var alreadyMember = await _db.Rooms.AsNoTracking()
-            .AnyAsync(r => r.Id == room.Id && r.Members.Any(u => u.Id == userId), ct);
+            .AnyAsync(r => r.Id == room.Id && r.RoomMembers.Any(u => u.UserId == userId), ct);
         if (!alreadyMember)
         {
             room.Members.Add(user);
@@ -380,7 +388,7 @@ public class RoomsService : IRoomsService
             {
                 if (await _privacy.CanAddToGroupAsync(userId, u.Id, ct))
                 {
-                    if (!room.Members.Any(m => m.Id == u.Id))
+                    if (!room.RoomMembers.Any(m => m.UserId == u.Id))
                     {
                         room.Members.Add(u);
                         added.Add(u);
@@ -464,7 +472,7 @@ public class RoomsService : IRoomsService
             if (userToRemove is null)
                 throw new ApiErrorException(StatusCodes.Status404NotFound, "user not found");
 
-            if (!room.Members.Any(m => m.Id == userToRemove.Id))
+            if (!room.RoomMembers.Any(m => m.UserId == userToRemove.Id))
                 throw new ApiErrorException(StatusCodes.Status404NotFound, "user is not a member of this room");
 
             room.Members.Remove(userToRemove);
@@ -489,14 +497,14 @@ public class RoomsService : IRoomsService
                 return true;
             }
 
-            if (!room.Members.Any(m => m.Id == userId))
+            if (!room.RoomMembers.Any(m => m.UserId == userId))
                 return false;
 
             room.Members.Remove(user);
             await _db.SaveChangesAsync(ct);
 
             // If creator leaves and room has no members, delete it
-            if (room.CreatedBy == userId && room.Members.Count == 0)
+            if (room.CreatedBy == userId && room.RoomMembers.Count == 0)
             {
                 _db.Rooms.Remove(room);
                 await _db.SaveChangesAsync(ct);
@@ -580,13 +588,13 @@ public class RoomsService : IRoomsService
             {
                 Id = r.Id,
                 Name = r.RoomType == RoomTypes.Direct
-                    ? (r.Members.Where(m => m.Id != userId).Select(m => m.Username).FirstOrDefault() ?? r.Name)
+                    ? (r.RoomMembers.Where(m => m.UserId != userId).Select(m => m.Username).FirstOrDefault() ?? r.Name)
                     : r.Name,
                 Slug = r.Slug,
                 CreatedAt = r.CreatedAt,
                 Type = r.RoomType,
                 MessageCount = r.Messages.Count,
-                MembersCount = r.Members.Count,
+                MembersCount = r.RoomMembers.Count,
             })
             .FirstAsync(ct);
 }
@@ -761,7 +769,7 @@ public class NotificationsService : INotificationsService
     private static IQueryable<Notification> Accessible(IQueryable<Notification> q, long userId) =>
         q.Where(n => n.Room == null
                   || n.Room.RoomType == RoomTypes.Public
-                  || n.Room.Members.Any(u => u.Id == userId));
+                  || n.Room.RoomMembers.Any(u => u.UserId == userId));
 
     public async Task<List<NotificationDto>> ListUnreadAsync(long userId, CancellationToken ct)
     {

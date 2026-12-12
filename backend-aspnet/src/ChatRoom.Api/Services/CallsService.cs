@@ -299,7 +299,7 @@ public sealed class CallsService : ICallsService
 
         var members = await _db.Rooms.AsNoTracking()
             .Where(room => room.Id == call.RoomId)
-            .SelectMany(room => room.Members)
+            .SelectMany(room => room.RoomMembers)
             .Where(user => userIds.Contains(user.Id))
             .Select(user => new { user.Id, user.Username })
             .ToListAsync(ct);
@@ -975,3 +975,4 @@ public sealed class CallsService : ICallsService
 
     private static string CallKindName(string callType) => callType == "audio" ? "Voice" : "Video";
 }
+

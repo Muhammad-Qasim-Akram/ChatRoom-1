@@ -118,11 +118,11 @@ public class AuthController : ControllerBase
     [HttpPost("change-password")]
     [Authorize]
     [EnableRateLimiting("auth_change_password")]
-    public async Task<IActionResult> ChangePassword([FromBody] ChangePasswordRequest request, CancellationToken ct)
+    public async Task<ActionResult<TokenResponse>> ChangePassword([FromBody] ChangePasswordRequest request, CancellationToken ct)
     {
         var userId = long.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
-        await _auth.ChangePasswordAsync(userId, request, ct);
-        return Ok(new { message = "password has been changed" });
+        var tokens = await _auth.ChangePasswordAsync(userId, request, GetClientIp(), GetUserAgent(), ct);
+        return Ok(tokens);
     }
 
     [HttpGet("username-available")]

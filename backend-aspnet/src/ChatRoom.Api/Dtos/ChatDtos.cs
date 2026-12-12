@@ -14,6 +14,10 @@ public class RoomDto
     public int MessageCount { get; set; }   // "message_count"
     public int MembersCount { get; set; }   // "members_count"
     public string Type { get; set; } = "public"; // "type": public | private | direct
+    
+    // Step 3: Description and tags
+    public string? Description { get; set; }
+    public List<string> Tags { get; set; } = new();
 }
 
 public class RoomDetailDto : RoomDto
@@ -96,6 +100,10 @@ public class CreateRoomRequest
 
     // Usernames to add. Exactly 1 other user => a direct room.
     public List<string>? Members { get; set; }
+
+    // Step 3: Optional description (max 200 chars) and tags (max 5)
+    public string? Description { get; set; }
+    public List<string>? Tags { get; set; }
 }
 
 public class AddMembersRequest
@@ -138,4 +146,105 @@ public class UpdateSettingsRequest
     public bool? NotifyDesktop { get; set; }
     public bool? NotifyMentionsOnly { get; set; }
     public string? Theme { get; set; }
+}
+
+// ---- Step 3: Room list, read state, discover, members ----
+
+public class LastMessagePreviewDto
+{
+    public long Id { get; set; }
+    public string Kind { get; set; } = "text"; // text | voice | file | call_log
+    public string Preview { get; set; } = ""; // Plain text, max 120 chars
+    public string SenderUsername { get; set; } = "";
+    public string SenderDisplayName { get; set; } = "";
+    public DateTime CreatedAt { get; set; }
+}
+
+public class PeerDto
+{
+    public string Username { get; set; } = "";
+    public string DisplayName { get; set; } = "";
+    public string AvatarUrl { get; set; } = "";
+    public bool? IsOnline { get; set; } // Only present if peer has show_online=true
+}
+
+public class MemberPreviewDto
+{
+    public string Username { get; set; } = "";
+    public string DisplayName { get; set; } = "";
+    public string AvatarUrl { get; set; } = "";
+}
+
+public class RoomListItemDto
+{
+    public long Id { get; set; }
+    public string Name { get; set; } = "";
+    public string Slug { get; set; } = "";
+    public string Type { get; set; } = "public";
+    public string? Description { get; set; }
+    public List<string> Tags { get; set; } = new();
+    public DateTime CreatedAt { get; set; }
+    public int MemberCount { get; set; }
+    public string Role { get; set; } = "member"; // owner | member (caller's role)
+    public LastMessagePreviewDto? LastMessage { get; set; }
+    public DateTime? LastMessageAt { get; set; }
+    public int UnreadCount { get; set; }
+    public PeerDto? Peer { get; set; } // For direct rooms only
+    public List<MemberPreviewDto> MemberPreviews { get; set; } = new(); // For non-direct rooms, up to 3
+}
+
+public class RoomListResponseDto
+{
+    public List<RoomListItemDto> Items { get; set; } = new();
+    public string? NextCursor { get; set; }
+}
+
+public class UpdateRoomRequest
+{
+    public string? Name { get; set; }
+    public string? Description { get; set; }
+    public List<string>? Tags { get; set; }
+}
+
+public class MarkReadRequest
+{
+    public long UpToMessageId { get; set; }
+}
+
+public class MarkReadResponseDto
+{
+    public int UnreadCount { get; set; }
+}
+
+public class DiscoverRoomDto
+{
+    public string Name { get; set; } = "";
+    public string Slug { get; set; } = "";
+    public string? Description { get; set; }
+    public List<string> Tags { get; set; } = new();
+    public int MemberCount { get; set; }
+    public List<MemberPreviewDto> MemberPreviews { get; set; } = new();
+    public DateTime CreatedAt { get; set; }
+}
+
+public class DiscoverResponseDto
+{
+    public List<DiscoverRoomDto> Items { get; set; } = new();
+    public string? NextCursor { get; set; }
+}
+
+public class RoomMemberDto
+{
+    public string Username { get; set; } = "";
+    public string DisplayName { get; set; } = "";
+    public string AvatarUrl { get; set; } = "";
+    public string Role { get; set; } = "member"; // owner | member
+    public DateTime JoinedAt { get; set; }
+    public bool? IsOnline { get; set; } // Only present if show_online=true
+}
+
+public class RoomMembersResponseDto
+{
+    public List<RoomMemberDto> Items { get; set; } = new();
+    public string? NextCursor { get; set; }
 }

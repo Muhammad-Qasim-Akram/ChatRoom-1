@@ -327,9 +327,13 @@ namespace ChatRoom.Api.Migrations
 
                     b.HasIndex("CallId");
 
-                    b.HasIndex("RoomId");
-
                     b.HasIndex("SenderId");
+
+                    b.HasIndex("RoomId", "Id")
+                        .HasDatabaseName("IX_chat_message_room_id_id");
+
+                    b.HasIndex("RoomId", "Timestamp")
+                        .HasDatabaseName("IX_chat_message_room_id_timestamp");
 
                     b.ToTable("chat_message", (string)null);
                 });
@@ -590,6 +594,19 @@ namespace ChatRoom.Api.Migrations
                         .HasColumnType("bigint")
                         .HasColumnName("created_by");
 
+                    b.Property<string>("Description")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("description");
+
+                    b.Property<DateTime?>("LastMessageAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("last_message_at");
+
+                    b.Property<long?>("LastMessageId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("last_message_id");
+
                     b.Property<string>("Name")
                         .IsRequired()
                         .HasMaxLength(100)
@@ -615,7 +632,13 @@ namespace ChatRoom.Api.Migrations
                         .HasColumnType("character varying(50)")
                         .HasColumnName("slug");
 
+                    b.Property<string>("Tags")
+                        .HasColumnType("text")
+                        .HasColumnName("tags");
+
                     b.HasKey("Id");
+
+                    b.HasIndex("LastMessageAt");
 
                     b.HasIndex("Name")
                         .IsUnique();
@@ -629,6 +652,39 @@ namespace ChatRoom.Api.Migrations
                         .IsUnique();
 
                     b.ToTable("chat_room", (string)null);
+                });
+
+            modelBuilder.Entity("ChatRoom.Api.Data.Entities.RoomMember", b =>
+                {
+                    b.Property<long>("RoomId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("room_id");
+
+                    b.Property<long>("UserId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("user_id");
+
+                    b.Property<DateTime>("JoinedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("joined_at");
+
+                    b.Property<long?>("LastReadMessageId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("last_read_message_id");
+
+                    b.Property<string>("Role")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasDefaultValue("member")
+                        .HasColumnName("role");
+
+                    b.HasKey("RoomId", "UserId");
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("chat_room_members", (string)null);
                 });
 
             modelBuilder.Entity("ChatRoom.Api.Data.Entities.SignupRequest", b =>
@@ -976,21 +1032,6 @@ namespace ChatRoom.Api.Migrations
                     b.ToTable("user_settings", (string)null);
                 });
 
-            modelBuilder.Entity("RoomUser", b =>
-                {
-                    b.Property<long>("MembersId")
-                        .HasColumnType("bigint");
-
-                    b.Property<long>("RoomsId")
-                        .HasColumnType("bigint");
-
-                    b.HasKey("MembersId", "RoomsId");
-
-                    b.HasIndex("RoomsId");
-
-                    b.ToTable("chat_room_members", (string)null);
-                });
-
             modelBuilder.Entity("ChatRoom.Api.Data.Entities.Call", b =>
                 {
                     b.HasOne("ChatRoom.Api.Data.Entities.Room", "Room")
@@ -1178,6 +1219,25 @@ namespace ChatRoom.Api.Migrations
                     b.Navigation("User");
                 });
 
+            modelBuilder.Entity("ChatRoom.Api.Data.Entities.RoomMember", b =>
+                {
+                    b.HasOne("ChatRoom.Api.Data.Entities.Room", "Room")
+                        .WithMany("RoomMembers")
+                        .HasForeignKey("RoomId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("ChatRoom.Api.Data.Entities.User", "User")
+                        .WithMany("RoomMembers")
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Room");
+
+                    b.Navigation("User");
+                });
+
             modelBuilder.Entity("ChatRoom.Api.Data.Entities.UserProfile", b =>
                 {
                     b.HasOne("ChatRoom.Api.Data.Entities.User", "User")
@@ -1200,21 +1260,6 @@ namespace ChatRoom.Api.Migrations
                     b.Navigation("User");
                 });
 
-            modelBuilder.Entity("RoomUser", b =>
-                {
-                    b.HasOne("ChatRoom.Api.Data.Entities.User", null)
-                        .WithMany()
-                        .HasForeignKey("MembersId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
-
-                    b.HasOne("ChatRoom.Api.Data.Entities.Room", null)
-                        .WithMany()
-                        .HasForeignKey("RoomsId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
-                });
-
             modelBuilder.Entity("ChatRoom.Api.Data.Entities.Call", b =>
                 {
                     b.Navigation("Participants");
@@ -1230,6 +1275,8 @@ namespace ChatRoom.Api.Migrations
                     b.Navigation("Messages");
 
                     b.Navigation("Notifications");
+
+                    b.Navigation("RoomMembers");
                 });
 
             modelBuilder.Entity("ChatRoom.Api.Data.Entities.StoredFile", b =>
@@ -1250,6 +1297,8 @@ namespace ChatRoom.Api.Migrations
                     b.Navigation("Reactions");
 
                     b.Navigation("RefreshTokens");
+
+                    b.Navigation("RoomMembers");
 
                     b.Navigation("SentNotifications");
 

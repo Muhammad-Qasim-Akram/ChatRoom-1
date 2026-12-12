@@ -141,7 +141,7 @@ public class RealtimeService : IRealtimeService
         // Create a Notification for every room member except the sender (bulk_create).
         var recipients = await _db.Rooms
             .Where(r => r.Id == room.Id)
-            .SelectMany(r => r.Members)
+            .SelectMany(r => r.RoomMembers)
             .Where(u => u.Id != user.Id)
             .ToListAsync(ct);
 
