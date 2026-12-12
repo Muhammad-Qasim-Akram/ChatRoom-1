@@ -98,6 +98,9 @@ Response `{ items: RoomListItem[], next_cursor }`:
 - Direct rooms: `name` = peer's username; `peer.is_online` is `null` unless the
   peer's `show_online` setting allows it.
 - `member_previews` excludes the caller unless the caller is the only member.
+- The preview list loads members/last-messages/attachments/unread rows in a
+  **constant number of queries** (batched; no per-room queries).
+- All `DateTime` values serialize as UTC ISO-8601 with a trailing `Z`.
 
 ### Read state — `POST /api/chat/rooms/{slug}/read/` (alias `.../mark-read/`) (Part B)
 
@@ -107,7 +110,10 @@ Body `{ "up_to_message_id": 42 }` → `{ "unread_count": n }`.
 - `up_to_message_id` must be positive and belong to this room → otherwise 400
   `{"up_to_message_id":[...]}`.
 - Non-member → 404. Sender's own messages never count as unread.
-- Broadcasts `messages_read` (below) to the room group.
+- Broadcasts `messages_read` (below) to the room group **only if the reader's
+  `read_receipts` setting is true** (default true). With `read_receipts=false`
+  the pointer still advances and the returned count is correct — only the
+  frame is suppressed, so other members learn nothing about the read.
 
 Unread count definition (preview list, mark-read):
 
@@ -125,6 +131,8 @@ the room's current last message, so pre-join history is not unread.
 - Call-log messages (`CallsService`): same pointer updates.
 - `MessagesService.DeleteAsync`: recomputes the pointer to the newest remaining
   message (or `null`), then broadcasts the existing `message_deleted` frame.
+- After commit, `RealtimeService` also sends a `room_activity` frame to every
+  member's `/ws/user` sockets (see Realtime frames).
 
 ### Discover — `GET /api/chat/rooms/discover/?q=&cursor=&limit=` (Part D)
 
@@ -134,12 +142,17 @@ with the same keyset cursor format as the preview list.
 
 Response `{ items: [{ name, slug, description, tags, member_count, member_previews, created_at }], next_cursor }`.
 
+**Member visibility:** `member_previews` here are built for a non-member
+viewer, so members with `discoverable=false` are hidden unless they are the
+viewer's contact (share a direct room). `member_count` still includes them.
+
 ### Join — `POST /api/chat/rooms/{slug}/join/` (Part D)
 
 - Public rooms: joins (idempotently — no duplicate member row) and returns
   `{ "message": "joined <Name>", "room": <RoomListItem> }`.
 - Already-member private/direct rooms keep the legacy `{ "message": … }` response.
 - Non-member private/direct or unknown slug → 404 `{"error":"room not found"}`.
+- Full room → `409 {"error":"room_full"}` (see Capacity & rate limits).
 - Broadcasts `member_joined` when a new member actually joins.
 
 ### Members — `GET /api/chat/rooms/{slug}/members/?cursor=&limit=` (Part E)
@@ -158,11 +171,19 @@ returned **username** (usernames are unique); invalid cursor → 400.
 `is_online` is `null` when that user's `show_online` is false (caller's own
 entry always shows their real status).
 
+**Member visibility:** when the viewer is **not** a member (possible for public
+rooms), members with `discoverable=false` are omitted unless they are the
+viewer's contact (share a direct room). Co-members see everyone. The same
+filtering applies to the `members` list in `GET /rooms/{slug}` (room detail).
+Member counts are unaffected.
+
 ### Add / remove / leave / delete (existing routes, migrated to roles)
 
 - `POST /{slug}/members/` — owner only; direct rooms rejected. Added users get
   `role=member`, `joined_at=now`, read pointer at current last message.
   Privacy (`add_to_groups`) silently skips ineligible users, as before.
+  If adding the eligible users would exceed the member cap, the whole add is
+  rejected with `409 room_full` (nothing is added).
 - `DELETE /{slug}/members/{username}` — owner only; cannot remove self (use
   leave); direct rooms rejected.
 - `POST /{slug}/leave/` — direct room: deletes the room. **Owner leaving
@@ -170,19 +191,50 @@ entry always shows their real status).
   `created_by`); an owner leaving an empty room deletes it.
 - `DELETE /{slug}/` — owner only.
 
+## Capacity & rate limits
+
+Config section `Rooms` (`appsettings.json`, env-overridable e.g. `Rooms__MaxMembersPerRoom`):
+
+```jsonc
+"Rooms": {
+  "MaxMembersPerRoom": 200,
+  "Join":     { "PermitLimit": 10,  "WindowSeconds": 60 },
+  "Discover": { "PermitLimit": 30,  "WindowSeconds": 60 },
+  "MarkRead": { "PermitLimit": 120, "WindowSeconds": 60 }
+}
+```
+
+- **Member cap:** create (creator + accepted members), join/join-and-get, and
+  add-members all check the resulting count. Exceeding it returns
+  `409 {"error":"room_full"}` and changes nothing. Already-members re-joining
+  an idempotent join are not affected.
+- **Rate limits** (per authenticated user, fixed window; exceeded →
+  `429 {"error":"rate_limited","retry_after_seconds":N}` + `Retry-After` header):
+
+  | Endpoint | Policy | Default |
+  |---|---|---|
+  | `POST /rooms/{slug}/join/` | `rooms_join` | 10 / 60s per user |
+  | `GET /rooms/discover/` | `rooms_discover` | 30 / 60s per user |
+  | `POST /rooms/{slug}/read/` (+ alias) | `rooms_mark_read` | 120 / 60s per user |
+
 ## Realtime frames (Part F)
 
 Room group `chat_{slug}` (existing `message`, `reaction`, `message_deleted`
 frames unchanged). New frames are additive JSON:
 
-| `type` | Fields | Sent when |
-|---|---|---|
-| `room_updated` | `room_slug`, `room{id,name,slug,type,description,tags}` | PATCH succeeds |
-| `messages_read` | `room_slug`, `username`, `up_to_message_id`, `unread_count` | mark-read called |
-| `member_joined` | `room_slug`, `username` | join actually adds a member |
-| `member_added` | `room_slug`, `username`, `added_by` | owner adds members |
-| `member_removed` | `room_slug`, `username` | owner removes a member |
-| `member_left` | `room_slug`, `username`, `new_owner_username` (nullable) | a member leaves |
+| `type` | Channel | Fields | Sent when |
+|---|---|---|---|
+| `room_updated` | room group | `room_slug`, `room{id,name,slug,type,description,tags}` | PATCH succeeds |
+| `messages_read` | room group | `room_slug`, `username`, `up_to_message_id`, `unread_count` | mark-read called **and reader's `read_receipts=true`** |
+| `member_joined` | room group | `room_slug`, `username` | join actually adds a member |
+| `member_added` | room group | `room_slug`, `username`, `added_by` | owner adds members |
+| `member_removed` | room group | `room_slug`, `username` | owner removes a member |
+| `member_left` | room group | `room_slug`, `username`, `new_owner_username` (nullable) | a member leaves |
+| `room_activity` | `/ws/user`, per member | `room_slug`, `last_message{id,kind,preview,sender_username,sender_display_name,created_at}`, `unread_count` | a message is created (after commit) — sent to **every** member's user sockets; `unread_count` is per-recipient |
+
+`room_activity.last_message.kind` is `text|voice|file` using the same preview
+rules as the preview list (`call_log` messages are created outside
+`SaveMessageAsync` and don't emit it).
 
 ## Security notes
 
@@ -190,7 +242,10 @@ frames unchanged). New frames are additive JSON:
   direct rooms return 404 to non-members (no existence leak), including
   members-list, mark-read and join.
 - Updates/deletes/add/remove are owner-checked server-side.
-- `is_online` in member/peer previews respects `show_online`.
+- `is_online` in member/peer previews respects `show_online`; member
+  identities in discover previews / members lists respect `discoverable`
+  for non-member viewers (contacts excepted).
+- `messages_read` is only broadcast when the reader's `read_receipts` is true.
 - Cursors are opaque but not signed; they only affect pagination position
   within results the caller is already authorized to see.
 
@@ -200,3 +255,11 @@ frames unchanged). New frames are additive JSON:
 preview+unread+pagination, mark-read monotonicity, discover/join idempotency,
 members pagination, owner-leave transfer, delete-message recompute, direct-room
 peer) plus `RealtimeServiceTests.SaveMessage_AdvancesLastMessagePointer_AndSenderReadPointer`.
+
+Step 3 review additions in `tests/ChatRoom.Tests/Step3ReviewTests.cs`:
+`MarkReadReceiptsTests` (frame only when `read_receipts=true`),
+`PreviewQueryCountTests` (constant DB command count for 5 vs 50 rooms),
+`Step3ReviewIntegrationTests` (`room_activity` on `/ws/user` to every member,
+non-discoverable hiding vs contacts, `expires_at` trailing `Z`, reset/signup
+error bodies, matrix cells), and `RoomsLimitsTests`
+(`room_full` on create/join, join/discover/mark-read rate limits).

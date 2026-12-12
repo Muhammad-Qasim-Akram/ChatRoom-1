@@ -330,8 +330,9 @@ public class SignupTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.BadRequest, complete.StatusCode);
         var bodyText = await complete.Content.ReadAsStringAsync();
         var body = System.Text.Json.JsonDocument.Parse(bodyText).RootElement;
-        // The error comes from DataAnnotations MinLength validation on the DTO
-        Assert.Contains("minimum length", body.GetProperty("errors").GetProperty("Password")[0].GetString());
+        // The error comes from DataAnnotations MinLength validation on the DTO,
+        // normalized to the snake_case {field:[...]} shape.
+        Assert.Contains("minimum length", body.GetProperty("password")[0].GetString());
     }
 
     [Fact]

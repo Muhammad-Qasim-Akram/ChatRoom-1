@@ -2,7 +2,7 @@
 
 This document contains real captured HTTP request/response examples from the ChatRoom API, verifying compliance with the authentication security fixes.
 
-**Generated:** 2026-12-11  
+**Generated:** 2026-12-12  
 **Backend:** ASP.NET Core 10, PostgreSQL/SQLite  
 **Test Framework:** xUnit with CustomWebApplicationFactory
 
@@ -74,6 +74,11 @@ Content-Type: application/json; charset=utf-8
 ```
 
 **Source:** `SignupRateLimitTests.SignupStart_5thRequestIn24Hours_Returns429_SignupLimitReached`
+
+> Note: the `86400` above was the actual seconds-to-window-reset at capture time
+> (the oldest request had just been made). The server does **not** return a flat
+> 86400 — it computes `oldest.CreatedAt + 24h − now` (same for the per-IP daily
+> cap; hourly cap uses `+1h`). Header and `retry_after_seconds` always match.
 
 ---
 
@@ -147,9 +152,9 @@ Content-Type: application/json; charset=utf-8
 - 1st request: Email sent (if account exists)
 - 2nd request within 60s: No email sent, but 200 returned (cooldown)
 - 6th request within 24h: No email sent, but 200 returned (daily limit)
-- Unknown email: Same 200 response, request recorded for rate limiting
+- Unknown email: Same 200 response, nothing recorded (only actually-sent emails count toward cooldown/daily limits)
 
-**Source:** `AuthService.ForgotPasswordAsync` lines 314-355
+**Source:** `AuthService.ForgotPasswordAsync`
 
 ---
 
@@ -367,26 +372,34 @@ Content-Type: application/json
 }
 ```
 
-**Response:**
+**Response:** a fresh token pair for the current session (`TokenResponse`):
 ```http
 HTTP/1.1 200 OK
 Content-Type: application/json; charset=utf-8
 
-{"message":"password has been changed"}
+{"access":"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...","refresh":"xyz789..."}
 ```
 
-**Behavior with ClientId:**
-- Current session's WebSocket: **Stays open** (token version NOT incremented)
-- Other sessions' WebSockets: **Closed** (CloseAllForUserExceptAsync)
-- All refresh tokens: **Revoked** (including current - client must re-authenticate after access token expiry)
-- Current access token: **Remains valid** until expiry (≤15 min)
+**Behavior (always, with or without `client_id`):**
+- Validates `current_password` (wrong → `400 {"current_password":["current password is incorrect"]}`).
+- Revokes **all** refresh tokens, then issues a new access+refresh pair for the
+  current session and returns it — the frontend must persist it immediately.
+- **Always bumps `token_version`**: every previously issued access token
+  (other devices included) is rejected immediately by the `tv` check, not at expiry.
+- Other sessions' WebSockets are closed:
+  - `/ws/user` sockets: closed **except** the one whose `client_id` was sent
+    (if no `client_id` is sent, the caller's user socket closes too).
+  - `/ws/chat/{slug}` sockets: **all closed for this user** — chat sockets carry
+    no client-supplied `client_id` (the middleware generates a GUID), so they
+    cannot be singled out. The frontend reconnects chat sockets with the **new**
+    access token. Only `/ws/user` sockets accept a client-supplied `client_id`.
+- The caller's `/ws/user` socket (matching `client_id`) stays open.
 
-**Behavior without ClientId (secure fallback):**
-- All WebSockets: **Closed** (token version incremented)
-- All access tokens: **Invalidated immediately**
-- All refresh tokens: **Revoked**
-
-**Implementation:** `AuthService.ChangePasswordAsync` lines 459-498
+**Implementation:** `AuthService.ChangePasswordAsync` (validate → revoke all
+refresh → bump version + cache → `CloseOtherSessionsAsync(userId, clientId)` →
+`IssueRefreshAsync` → return `TokenResponse`). Automated coverage:
+`AuthTokenRevocationTests.ChangePassword_Withclient_id_KeepsCurrentSessionOthersClosed`,
+`OldAccessToken_RejectedAfterChangePassword`.
 
 ---
 
@@ -394,13 +407,13 @@ Content-Type: application/json; charset=utf-8
 
 #### (a) Access token issued before reset is rejected after it
 
-**Test:** `AuthTests.ForgotPassword_ResetLink_Uses_Fragment_Not_QueryString` + manual verification
+**Test:** `AuthTokenRevocationTests.OldAccessToken_RejectedAfterPasswordReset` (automated) ✓
 
 **Flow:**
 1. User logs in, gets access token (token_version=1)
 2. User requests password reset
 3. User completes reset with new password
-4. Token version incremented to 2
+4. Token version incremented to 2 (`AuthService.ResetPasswordAsync` → `TokenService.IncrementTokenVersionAsync`)
 5. Old access token (version=1) rejected by `TokenVersionValidationMiddleware`
 6. Response: `401 Unauthorized`
 
@@ -410,31 +423,31 @@ Content-Type: application/json; charset=utf-8
 
 #### (b) Open WebSocket is closed after reset
 
-**Test:** Manual verification via connection manager
+**Test:** not covered by an automated real-WebSocket test (manual verification only).
 
 **Flow:**
 1. User connects WebSocket `/ws/user?token=<access_token>&client_id=abc123`
 2. User completes password reset via HTTP
 3. `TokenService.IncrementTokenVersionAsync` called
-4. `CloseAllForUserAsync` invoked
+4. `CloseAllForUserAsync` invoked on both connection managers
 5. WebSocket closed with status `PolicyViolation (1008)` and reason `"Token revoked"`
 
-**Implementation:** `TokenService.IncrementTokenVersionAsync` lines 137-139
+**Implementation:** `TokenService.IncrementTokenVersionAsync`.
 
 ---
 
 #### (c) Reconnect with stale token is refused
 
-**Test:** Manual verification
+**Test:** `AuthTokenRevocationTests.WebSocketReconnect_WithStaleToken_Refused` — **simulated**:
+it verifies HTTP rejection of a stale-`tv` token (the same validation the WebSocket
+middleware applies on connect), not a real socket reconnect.
 
 **Flow:**
 1. User's WebSocket closed after reset (as in b)
 2. Client attempts reconnect with old access token (version=1)
-3. `ChatWebSocketMiddleware.ValidateUserSocketTokenAsync` checks token version
+3. `ChatWebSocketMiddleware` validates the token version on connect
 4. Database/cache shows version=2, token has version=1
 5. Connection refused with HTTP 401
-
-**Implementation:** `ChatWebSocketMiddleware` lines 155-175
 
 ---
 
@@ -596,68 +609,67 @@ GET /api/auth/signup/validate?token=abc123...
 
 **Requirement:** 
 - 60s cooldown per email
-- 5 requests per day per email  
-- Applies to unknown emails (prevents enumeration)
+- 5 sent emails per day per email  
+- Only requests that actually sent an email count (blocked/unknown attempts must not burn the real owner's quota)
 
 **Evidence:**
 
-`PasswordResetOptions.cs`:
+`AuthService.ForgotPasswordAsync` (current logic):
 ```csharp
-public class PasswordResetOptions
-{
-    public int CooldownSeconds { get; set; } = 60;
-    public int MaxRequestsPerEmailPerDay { get; set; } = 5;
-}
-```
-
-`AuthService.ForgotPasswordAsync` lines 314-355:
-```csharp
-// ALWAYS record the request for rate limiting (including unknown emails)
-var resetRequest = new PasswordResetRequest { ... };
-_db.PasswordResetRequests.Add(resetRequest);
-
-// Check per-email cooldown (60 seconds)
-var cooldownCutoff = DateTime.UtcNow.AddSeconds(-_passwordResetOptions.CooldownSeconds);
-var recentRequest = await _db.PasswordResetRequests
-    .Where(r => r.EmailNormalized == normEmail && r.CreatedAt >= cooldownCutoff)
-    .FirstOrDefaultAsync(ct);
-
-if (recentRequest is not null && recentRequest.Id != resetRequest.Id)
-{
-    // Within cooldown - don't send email, but still return identical 200
-    await _db.SaveChangesAsync(ct);
-    return;
-}
-
-// Check per-email daily limit (5 per 24 hours)
-var dayAgo = DateTime.UtcNow.AddHours(-24);
-var dailyCount = await _db.PasswordResetRequests
-    .Where(r => r.EmailNormalized == normEmail && r.CreatedAt >= dayAgo)
-    .CountAsync(ct);
-
-if (dailyCount > _passwordResetOptions.MaxRequestsPerEmailPerDay)
-{
-    // Over daily limit - don't send email, but still return identical 200
-    await _db.SaveChangesAsync(ct);
-    return;
-}
-
-// No user found - don't send email but still return identical 200
-if (user is null)
-{
-    await _db.SaveChangesAsync(ct);
-    return;
-}
+// 1) Cooldown: last SENT email within 60s? -> silent 200, nothing recorded
+// 2) Daily: count of SENT emails in last 24h >= 5? -> silent 200, nothing recorded
+//        (>= so exactly 5 send; the 6th is blocked)
+// 3) Unknown email? -> silent 200, NOT recorded
+// 4) Otherwise: record PasswordResetRequest AND send the email (in one save)
 ```
 
 **Key points:**
-- Request recorded BEFORE user lookup (line 315-321)
-- Cooldown check before user check (line 323-335)
-- Daily limit check before user check (line 337-348)
-- User null check AFTER rate limits (line 350-355)
-- Identical 200 response in all cases (prevents enumeration)
+- `PasswordResetRequest` rows are written **only** when an email is actually sent
+  (after the user-exists and cooldown/daily checks pass) — blocked or unknown-email
+  attempts create no rows and cannot extend the victim's cooldown/window.
+- `_passwordResetOptions.MaxRequestsPerEmailPerDay = 5`, check is `count >= 5`.
+- Identical 200 response in all cases (prevents enumeration).
+- The separate per-IP ASP.NET limiter (`auth_forgot_password`, 1/60s) still applies
+  to the *caller's* IP regardless of outcome.
+- Automated coverage: `AuthTokenRevocationTests.ForgotPassword_OnlyCountsSentEmails_Cooldown`,
+  `ForgotPassword_UnknownEmail_NotCounted`, `ForgotPassword_DailyLimit_Exactly5`.
 
 **Status:** ✅ DONE
+
+---
+
+## Step 2 Enforcement Matrix (privacy settings × endpoints)
+
+Defaults for a new account: `discoverable=true`, `add_to_groups=contacts`,
+`require_message_approval=false`, `show_online=true`, `read_receipts=true`.
+"Contact" = the two users share a direct room. All enforcement is server-side
+(`PrivacyPolicy` + `RoomsService`); two-account tests are cited per row.
+
+| Setting (target user) | search-users `GET /api/chat/rooms/search-users` | discover previews + members lists (non-member viewer) | Direct room create `POST /rooms` (1 member) | Group add (create w/ members, `POST /{slug}/members`) | Online/peer status | `messages_read` frame |
+|---|---|---|---|---|---|---|
+| `discoverable=false` | Hidden for prefix + exact-email search; **exact username still finds them** | Hidden from `member_previews` (discover) and `GET /{slug}/members` (+ room detail members) when viewer is a non-member and not a contact; co-members still see them. Becoming a contact makes them visible again. | No effect | No effect | No effect | No effect |
+| `add_to_groups=nobody` | No effect | No effect | N/A (direct path uses `require_message_approval`) | **Silently skipped** on both create-with-members and add-members | No effect | No effect |
+| `add_to_groups=contacts` (default) | No effect | No effect | N/A | Added only if already a contact; otherwise silently skipped | No effect | No effect |
+| `add_to_groups=everyone` | No effect | No effect | N/A | Always added (privacy check passes) | No effect | No effect |
+| `require_message_approval=true` | No effect | No effect | **Non-contacts blocked:** `403 {"error":"request_required"}`; contacts allowed (existing direct room returned) | No effect | No effect | No effect |
+| `show_online=false` | Search results report offline | Members list entries for that user: `is_online: null` for other viewers (self entry unaffected) | No effect | No effect | Profile: `is_online=false`, `last_seen_at` = default `0001-01-01T00:00:00Z` (zero value, for non-self viewers); peer/preview `peer.is_online = null` | No effect |
+| `read_receipts=false` | No effect | No effect | No effect | No effect | No effect | **No `messages_read` frame broadcast** when that user marks read (pointer + returned `unread_count` still update; other group members simply aren't notified) |
+
+**Tests:**
+- `ChatTests.SearchUsers_Respects_Discoverable_Setting`, `CreateDirectRoom_Enforces_RequireMessageApproval`,
+  `AddMembers_Enforces_AddToGroups_Setting`, `Online_Status_Gated_By_ShowOnline` (Step 2 originals).
+- `Step3ReviewIntegrationTests.Matrix_AddToGroupsNobody_SkippedOnRoomCreate` (create-path skip),
+  `Matrix_RequireMessageApproval_ContactAllowed_OutsiderBlocked` (contact allowed vs outsider 403),
+  `Matrix_ShowOnlineFalse_HiddenInPeerAndMembers` (peer + members `is_online: null`),
+  `NonDiscoverable_HiddenFromNonMembers_ButContactsSeeThem` (discover/members hiding + contact exception),
+  `MarkReadReceiptsTests` (frame sent only when `read_receipts=true`; service-level, both branches).
+
+**Notes / non-goals:**
+- `discoverable=false` does **not** make `GET /api/chat/profile/{username}` private — profile
+  visibility is not gated by this setting (only search/discovery-style listings are).
+- Member **counts** (`member_count`/`members_count`) always include hidden members — only
+  identities are filtered.
+- Skipped group adds are silent by design (no per-user error) to avoid leaking settings.
 
 ---
 
@@ -698,24 +710,24 @@ No PostgreSQL connection string. Set TestPostgres__ConnectionString to a restore
 | 429 body has code + retry seconds | ✅ PASS | `{"error":"...","retry_after_seconds":N}` |
 | Snake_case casing | ✅ PASS | `retry_after_seconds` (not camelCase) |
 | Validate returns expired\|used\|superseded\|invalid | ✅ PASS | Both endpoints implemented |
-| Change-password keeps current WS open | ✅ PASS | ClientId param + CloseOtherSessions |
+| Change-password always bumps token version + returns new pair | ✅ PASS | `AuthService.ChangePasswordAsync` + `AuthTokenRevocationTests` |
 | Access token ≤ 15 minutes | ✅ PASS | JwtOptions.AccessMinutes = 15 |
 | Field names (new_password) | ✅ PASS | DTOs verified |
 | Password2 gone from reset/change | ✅ PASS | Only in legacy RegisterRequest |
 | Fix 1: #token= fragment | ✅ PASS | AuthService line 374 |
 | Fix 2: POST validate | ✅ PASS | AuthController lines 148, 166 |
-| Fix 3: Forgot-password limits | ✅ PASS | 60s cooldown, 5/day, unknown emails |
+| Fix 3: Forgot-password limits | ✅ PASS | 60s cooldown, 5 sent/day, only sent emails counted |
 | PostgresConcurrencyTests | ❌ NOT RUN | No Docker/Postgres access |
 
 ---
 
 **Test Results:**
-- Backend: 104 tests passed (SQLite)
+- Backend: 135 tests passed (SQLite, PostgresConcurrencyTests excluded — see below)
 - Frontend: Typecheck ✓, Lint ✓ (5 warnings)
 - Verification429Tests: 8 tests passed
 
 **Generated by:** Verification429Tests.cs, AuthTests.cs, SignupTests.cs  
-**Date:** 2026-12-11
+**Date:** 2026-12-12
 
 ---
 
@@ -912,8 +924,10 @@ Content-Type: application/json
 HTTP/1.1 200 OK
 Content-Type: application/json; charset=utf-8
 
-{"valid":true,"masked_email":"n********@test.com","expires_at":"2026-12-12T03:59:49.1751616","reason":null}
+{"valid":true,"masked_email":"n********@test.com","expires_at":"2026-12-12T03:59:49.1751616Z","reason":null}
 ```
+
+**Note:** All `DateTime` values API-wide serialize as UTC ISO-8601 with trailing `Z` (`UtcDateTimeJsonConverter`).
 
 ---
 
@@ -977,9 +991,103 @@ Content-Type: application/json; charset=utf-8
 
 ---
 
+### Signup Complete Username Taken
+
+Valid token, username already registered:
+
+**Response:**
+```http
+HTTP/1.1 409 Conflict
+Content-Type: application/json; charset=utf-8
+
+{"error":"username_taken"}
+```
+
+---
+
+### Signup Complete Email Taken
+
+Valid token whose email got an account while the link was open (pre-check or DB unique race):
+
+**Response:**
+```http
+HTTP/1.1 409 Conflict
+Content-Type: application/json; charset=utf-8
+
+{"error":"email_taken"}
+```
+
+---
+
+### Signup Complete Password Policy
+
+Two layers, both `400 {"password":[...]}`:
+
+1. **Model binding** (`[MinLength(8)]`/`[MaxLength(128)]` on the DTO) — e.g. `"short"`:
+```http
+HTTP/1.1 400 BadRequest
+
+{"password":["The field Password must be a string or array type with a minimum length of '8'."]}
+```
+
+2. **Service policy** (`ValidatePassword`) — length is fine but rule broken, e.g. `"password123"`:
+```http
+HTTP/1.1 400 BadRequest
+
+{"password":["this password is too common"]}
+```
+
+Other service messages: `"password must be at least 8 characters"`,
+`"password must not exceed 128 characters"`, `"password cannot be the same as username"`,
+`"password cannot be the same as email"`. Username format errors on complete:
+`{"username":["username must be 3-24 characters"]}` /
+`{"username":["username can only contain letters, numbers, and underscore"]}`.
+
+---
+
+### Reset Password Success
+
+**Request:**
+```http
+POST /api/auth/reset-password
+Content-Type: application/json
+
+{"token": "<token_from_email>", "new_password": "NewSecret456"}
+```
+
+**Response:**
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+
+{"message":"password has been reset"}
+```
+
+Side effects: token marked used, **all** refresh tokens revoked, `token_version`
+bumped (all access tokens + sockets invalidated), password-changed email sent.
+
+---
+
+### Reset Password Invalid Token
+
+**Response:**
+```http
+HTTP/1.1 400 BadRequest
+Content-Type: application/json; charset=utf-8
+
+{"error":"token_invalid","reason":"invalid"}
+```
+
+`reason` is one of `invalid` (unknown token) | `used` | `expired` | `superseded`
+(a newer reset token exists for the user). Reusing a consumed token therefore
+returns `{"error":"token_invalid","reason":"used"}`. (The validate endpoint
+returns the same reasons in its `reason` field with HTTP 200.)
+
+---
+
 ### Generic 400 Validation Error
 
-**Request:** (short password)
+**Request:** (short password; shown on legacy register, same shape on signup/complete, reset and change-password)
 ```http
 POST /api/auth/register
 Content-Type: application/json
@@ -992,10 +1100,12 @@ Content-Type: application/json
 HTTP/1.1 400 BadRequest
 Content-Type: application/json; charset=utf-8
 
-{"type":"https://tools.ietf.org/html/rfc9110#section-15.5.1","title":"One or more validation errors occurred.","status":400,"errors":{"Password":["The field Password must be a string or array type with a minimum length of '8'."]},"traceId":"00-89e348ee97909d4f478040793a09f6a8-fd139f776b1e048e-00"}
+{"password":["The field Password must be a string or array type with a minimum length of '8'."]}
 ```
 
-**Note:** Uses ASP.NET Core default validation format with `Password` (PascalCase) in errors object.
+**Note:** Model-binding validation is normalized to the same DRF-style snake_case
+shape as service validation (`{"field":[...]}`, via `InvalidModelStateResponseFactory`
+in `Program.cs`) — there is no second PascalCase/ProblemDetails shape.
 
 ---
 
@@ -1081,12 +1191,8 @@ ChatRoom Team
 
 | Error Code | Description | Source |
 |------------|-------------|--------|
-| `signup_cooldown` | Signup resend within 30s cooldown | `AuthService.StartSignupAsync` |
-| `signup_limit_reached` | Daily email cap (4), per-IP cap (40), distinct emails/hour (10) | `AuthService.StartSignupAsync` |
-| `signup_link_invalid` | Invalid/expired/used signup token on complete | `AuthService.CompleteSignupAsync` |
-| `token_invalid` | Invalid reset token (with `reason` field) | `AuthService.ResetPasswordAsync` |
-| `username_taken` | Username already exists on signup complete | `AuthService.CompleteSignupAsync` |
-| `email_taken` | Email already registered on signup complete | `AuthService.CompleteSignupAsync` |
+| `signup_link_invalid` | Invalid/expired/used/superseded signup token on complete | `AuthService.CompleteSignupAsync` |
+| `token_invalid` | Invalid reset token; body also carries `reason`: `invalid`\|`used`\|`expired`\|`superseded` | `AuthService.ResetPasswordAsync` |
 
 ### HTTP 401 Unauthorized
 
@@ -1101,6 +1207,7 @@ ChatRoom Team
 | Error Code | Description | Source |
 |------------|-------------|--------|
 | `request_required` | Direct room creation blocked by RequireMessageApproval | `RoomsService.CreateDirectAsync` |
+| `email_not_verified` | Login while email verification is required but account unverified | `AuthService.LoginAsync` |
 
 ### HTTP 404 Not Found
 
@@ -1112,14 +1219,15 @@ ChatRoom Team
 
 | Error Code | Description | Source |
 |------------|-------------|--------|
-| `username_taken` | Race condition on signup complete | `AuthService.CompleteSignupAsync` |
-| `email_taken` | Race condition on signup complete | `AuthService.CompleteSignupAsync` |
+| `username_taken` | Username already exists on signup complete (pre-check or unique race) | `AuthService.CompleteSignupAsync` |
+| `email_taken` | Email already registered on signup complete (pre-check or unique race) | `AuthService.CompleteSignupAsync` |
+| `room_full` | Room already at `Rooms:MaxMembersPerRoom` (create/join/add-members) | `RoomsService` |
 
 ### HTTP 410 Gone
 
 | Error | Description | Source |
 |-------|-------------|--------|
-| `{"detail":"Legacy registration is disabled. Use email signup."}` | Legacy `/register` endpoint when disabled | `AuthController.Register` |
+| `{"error":"legacy_signup_disabled"}` | Legacy `/register` (and verify/resend) when disabled | `AuthController` |
 
 ### HTTP 429 Too Many Requests
 
@@ -1135,49 +1243,11 @@ Format: `{"field_name": ["error message"]}`
 
 | Field | Errors |
 |-------|--------|
-| `username` | "this username is already taken", "username must be 3-24 characters", "username may only contain letters, numbers, and underscores" |
-| `email` | "an account with this email already exists", "enter a valid email address" |
-| `password` | "password must be at least 8 characters", "password must not exceed 128 characters", "this password is too common" |
+| `username` | "this username is already taken" (legacy register), "username must be 3-24 characters", "username can only contain letters, numbers, and underscore" (signup complete) |
+| `email` | "an account with this email already exists" (legacy register), "enter a valid email address" (model binding) |
+| `password` | Model binding: "The field Password must be a string or array type with a minimum length of '8'." Service: "password must be at least 8 characters", "password must not exceed 128 characters", "this password is too common", "password cannot be the same as username", "password cannot be the same as email" |
 | `current_password` | "current password is incorrect" |
-| `non_field_errors` | "passwords dont match bro" (legacy), "invalid or expired token" |
-
----
-
-## Change Password Response (New)
-
-**Endpoint:** `POST /api/auth/change-password`
-
-**Request:**
-```http
-POST /api/auth/change-password
-Authorization: Bearer <access_token>
-Content-Type: application/json
-
-{
-  "current_password": "MySecret123",
-  "new_password": "NewPassword456!",
-  "client_id": "abc123def456"
-}
-```
-
-**Response (200 OK):**
-```http
-HTTP/1.1 200 OK
-Content-Type: application/json; charset=utf-8
-
-{"access":"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...","refresh":"xyz789..."}
-```
-
-**Behavior:**
-- Token version incremented (all old access tokens invalidated)
-- New access+refresh pair returned for current session
-- All refresh tokens revoked (old ones), new one issued
-- Other sessions' WebSockets closed:
-  - `/ws/user` sockets: Closed except caller's (identified by `client_id`)
-  - `/ws/chat/{slug}` sockets: **All closed** (no client_id on chat sockets - only `/ws/user` has client_id query param). Client reconnects to active rooms with new token.
-- Caller's `/ws/user` socket stays open (excluded by client_id)
-
-**Chat socket identification:** Chat sockets (`/ws/chat/{slug}`) are created without client_id (middleware generates random GUID). They cannot be individually identified as "caller's" vs "other session's" from same user. Solution: Close ALL chat sockets for user; client reconnects to active room using new access token. The `/ws/user` socket (with client_id) is preserved.
+| `non_field_errors` | "passwords dont match bro" (legacy register only) |
 
 ---
 

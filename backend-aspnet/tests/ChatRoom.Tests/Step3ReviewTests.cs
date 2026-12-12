@@ -580,9 +580,9 @@ public class RoomsLimitsTests : IAsyncLifetime
         }
         _ = bobTok;
 
-        Assert.Equal(HttpStatusCode.OK, (await alice.PostAsJsonAsync("/api/chat/rooms/rateread/read/", new { up_to_message_id = msgId })).StatusCode);
-        Assert.Equal(HttpStatusCode.OK, (await alice.PostAsJsonAsync("/api/chat/rooms/rateread/read/", new { up_to_message_id = msgId })).StatusCode);
-        var third = await alice.PostAsJsonAsync("/api/chat/rooms/rateread/read/", new { up_to_message_id = msgId });
+        Assert.Equal(HttpStatusCode.OK, (await alice.PostAsJsonAsync($"/api/chat/rooms/{slug}/read/", new { up_to_message_id = msgId })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await alice.PostAsJsonAsync($"/api/chat/rooms/{slug}/read/", new { up_to_message_id = msgId })).StatusCode);
+        var third = await alice.PostAsJsonAsync($"/api/chat/rooms/{slug}/read/", new { up_to_message_id = msgId });
         Assert.Equal(HttpStatusCode.TooManyRequests, third.StatusCode);
         Assert.Equal("rate_limited", (await third.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString());
     }
