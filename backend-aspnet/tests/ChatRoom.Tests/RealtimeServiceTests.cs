@@ -53,6 +53,7 @@ public class RealtimeServiceTests
                 db,
                 new RoomAccessService(db),
                 new WebSocketRoomConnectionManager(),
+                new WebSocketUserConnectionManager(),
                 Options.Create(new StorageOptions())),
             db, a, b, room);
     }

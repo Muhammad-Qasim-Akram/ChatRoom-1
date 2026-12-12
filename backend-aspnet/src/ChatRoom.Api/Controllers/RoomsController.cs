@@ -3,6 +3,7 @@ using ChatRoom.Api.Dtos;
 using ChatRoom.Api.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 
 namespace ChatRoom.Api.Controllers;
 
@@ -32,6 +33,7 @@ public class RoomsController : ControllerBase
 
     // Step 3 Part D: discover public rooms the caller has not joined.
     [HttpGet("discover")]
+    [EnableRateLimiting("rooms_discover")]
     public async Task<ActionResult<DiscoverResponseDto>> Discover([FromQuery] string? q, [FromQuery] string? cursor, [FromQuery] int limit = 20, CancellationToken ct = default)
         => Ok(await _rooms.DiscoverAsync(UserId(User), q, cursor, limit, ct));
 
@@ -88,6 +90,7 @@ public class RoomsController : ControllerBase
     // Step 3 Part B: advance caller's read pointer up to a message in this room.
     [HttpPost("{slug}/read")]
     [HttpPost("{slug}/mark-read")]
+    [EnableRateLimiting("rooms_mark_read")]
     public async Task<ActionResult<MarkReadResponseDto>> MarkRead(string slug, [FromBody] MarkReadRequest req, CancellationToken ct)
     {
         var result = await _rooms.MarkReadAsync(UserId(User), slug, req.UpToMessageId, ct);
@@ -103,6 +106,7 @@ public class RoomsController : ControllerBase
     }
 
     [HttpPost("{slug}/join")]
+    [EnableRateLimiting("rooms_join")]
     public async Task<IActionResult> Join(string slug, CancellationToken ct)
     {
         // Step 3 Part D: public rooms join idempotently and return the room item.

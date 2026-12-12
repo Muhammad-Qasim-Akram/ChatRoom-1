@@ -52,6 +52,7 @@ public sealed class CallsService : ICallsService
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
+        Converters = { new UtcDateTimeJsonConverter() },
     };
 
     private readonly AppDbContext _db;

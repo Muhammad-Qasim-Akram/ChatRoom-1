@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using System.Text;
 using System.Text.Json;
 using ChatRoom.Api.BackgroundServices;
@@ -28,7 +29,38 @@ var builder = WebApplication.CreateBuilder(args);
 // This single policy replaces the need for per-field naming in every DTO.
 builder.Services.AddControllers()
     .AddJsonOptions(o =>
-        o.JsonSerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower);
+    {
+        o.JsonSerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower;
+        // All DateTime values serialize as UTC ISO-8601 with trailing 'Z'.
+        o.JsonSerializerOptions.Converters.Add(new UtcDateTimeJsonConverter());
+    });
+
+// Model-binding validation uses the same DRF-style shape as service validation:
+// 400 { "snake_case_field": ["message"] } instead of ASP.NET ProblemDetails.
+builder.Services.Configure<Microsoft.AspNetCore.Mvc.ApiBehaviorOptions>(o =>
+{
+    o.InvalidModelStateResponseFactory = context =>
+    {
+        var errors = context.ModelState
+            .Where(e => e.Value?.Errors.Count > 0)
+            .ToDictionary(
+                e => ToSnakeCaseField(e.Key),
+                e => e.Value!.Errors.Select(x => x.ErrorMessage).ToArray());
+        return new Microsoft.AspNetCore.Mvc.BadRequestObjectResult(errors);
+    };
+});
+
+static string ToSnakeCaseField(string key)
+{
+    var name = key.StartsWith("$.") ? key[2..] : key;
+    var sb = new System.Text.StringBuilder();
+    foreach (var c in name)
+    {
+        if (char.IsUpper(c) && sb.Length > 0) sb.Append('_');
+        sb.Append(char.ToLowerInvariant(c));
+    }
+    return sb.ToString();
+}
 
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
@@ -52,6 +84,7 @@ builder.Services.Configure<JwtOptions>(builder.Configuration.GetSection("Jwt"));
 builder.Services.Configure<AuthOptions>(builder.Configuration.GetSection("Auth"));
 builder.Services.Configure<SignupOptions>(builder.Configuration.GetSection("Signup"));
 builder.Services.Configure<PasswordResetOptions>(builder.Configuration.GetSection("PasswordReset"));
+builder.Services.Configure<RoomsOptions>(builder.Configuration.GetSection("Rooms"));
 
 // Email options
 builder.Services.Configure<EmailOptions>(builder.Configuration.GetSection("Email"));
@@ -169,6 +202,36 @@ builder.Services.AddRateLimiter(options =>
         o.QueueProcessingOrder = QueueProcessingOrder.OldestFirst;
         o.QueueLimit = 0;
     });
+
+    // Room endpoints (per-user partitions, configured via RoomsOptions).
+    var roomsOptions = builder.Configuration.GetSection("Rooms").Get<RoomsOptions>() ?? new RoomsOptions();
+
+    string PartitionKey(HttpContext ctx) =>
+        ctx.User.FindFirstValue(ClaimTypes.NameIdentifier)
+        ?? ctx.Connection.RemoteIpAddress?.ToString()
+        ?? "anonymous";
+
+    options.AddPolicy("rooms_join", ctx => RateLimitPartition.GetFixedWindowLimiter(PartitionKey(ctx), _ => new FixedWindowRateLimiterOptions
+    {
+        PermitLimit = roomsOptions.Join.PermitLimit,
+        Window = TimeSpan.FromSeconds(roomsOptions.Join.WindowSeconds),
+        QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+        QueueLimit = 0,
+    }));
+    options.AddPolicy("rooms_discover", ctx => RateLimitPartition.GetFixedWindowLimiter(PartitionKey(ctx), _ => new FixedWindowRateLimiterOptions
+    {
+        PermitLimit = roomsOptions.Discover.PermitLimit,
+        Window = TimeSpan.FromSeconds(roomsOptions.Discover.WindowSeconds),
+        QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+        QueueLimit = 0,
+    }));
+    options.AddPolicy("rooms_mark_read", ctx => RateLimitPartition.GetFixedWindowLimiter(PartitionKey(ctx), _ => new FixedWindowRateLimiterOptions
+    {
+        PermitLimit = roomsOptions.MarkRead.PermitLimit,
+        Window = TimeSpan.FromSeconds(roomsOptions.MarkRead.WindowSeconds),
+        QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+        QueueLimit = 0,
+    }));
 });
 
 // Forwarded headers for correct client IP behind reverse proxy

@@ -57,7 +57,12 @@ public class ExceptionHandlingMiddleware
             }
             else
             {
-                await context.Response.WriteAsJsonAsync(new { error = ex.Error });
+                // Surface any structured details attached to the exception
+                // (e.g. reset-password sets Data["reason"] = invalid|used|expired|superseded).
+                var body = new Dictionary<string, object?> { ["error"] = ex.Error };
+                foreach (System.Collections.DictionaryEntry entry in ex.Data)
+                    body[entry.Key.ToString()!] = entry.Value;
+                await context.Response.WriteAsJsonAsync(body);
             }
         }
         catch (AmazonServiceException ex)

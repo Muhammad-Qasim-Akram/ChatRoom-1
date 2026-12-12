@@ -34,23 +34,27 @@ public class RealtimeService : IRealtimeService
     private readonly AppDbContext _db;
     private readonly IRoomAccessService _access;
     private readonly IRoomConnectionManager _manager;
+    private readonly IUserConnectionManager _userConnections;
     private readonly int _maxFilesPerMessage;
 
     // snake_case + the same timestamp format Django used (str(datetime) -> "YYYY-MM-DD HH:MM:SS+00:00").
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
+        Converters = { new UtcDateTimeJsonConverter() },
     };
 
     public RealtimeService(
         AppDbContext db,
         IRoomAccessService access,
         IRoomConnectionManager manager,
+        IUserConnectionManager userConnections,
         IOptions<StorageOptions> storage)
     {
         _db = db;
         _access = access;
         _manager = manager;
+        _userConnections = userConnections;
         _maxFilesPerMessage = storage.Value.Limits.MaxFilesPerMessage;
     }
 
@@ -172,6 +176,12 @@ public class RealtimeService : IRealtimeService
 
         await tx.CommitAsync(ct);
 
+        // Step 3 review: room_activity on each member's /ws/user sockets so
+        // sidebars update last_message + unread without polling. Sent to EVERY
+        // member; unread_count is per-recipient (sender's own is computed from
+        // their just-advanced read pointer).
+        await BroadcastRoomActivityAsync(user, room, message, resolved, ct);
+
         return JsonSerializer.Serialize(new
         {
             type = "message",
@@ -182,6 +192,67 @@ public class RealtimeService : IRealtimeService
             client_message_id = clientMessageId,
             attachments = attachmentDtos, // additive; old clients ignore it
         }, JsonOpts);
+    }
+
+    private async Task BroadcastRoomActivityAsync(
+        User sender, Room room, Message message,
+        List<(StoredFile File, string OriginalName)> resolved, CancellationToken ct)
+    {
+        var members = await _db.RoomMembers.AsNoTracking()
+            .Where(m => m.RoomId == room.Id)
+            .Select(m => new { m.UserId, m.LastReadMessageId })
+            .ToListAsync(ct);
+        if (members.Count == 0) return;
+
+        var minThreshold = members.Min(m => m.LastReadMessageId ?? 0);
+        var recent = await _db.Messages.AsNoTracking()
+            .Where(m => m.RoomId == room.Id && m.Id > minThreshold)
+            .Select(m => new { m.Id, m.SenderId })
+            .ToListAsync(ct);
+
+        string kind;
+        string preview;
+        if (string.IsNullOrWhiteSpace(message.Content)
+            && resolved.Any(r => r.File.DetectedMime.StartsWith("audio/", StringComparison.OrdinalIgnoreCase)))
+        {
+            kind = "voice";
+            preview = Truncate(resolved[0].OriginalName, 120);
+        }
+        else if (string.IsNullOrWhiteSpace(message.Content) && resolved.Count > 0)
+        {
+            kind = "file";
+            preview = Truncate(resolved[0].OriginalName, 120);
+        }
+        else
+        {
+            kind = "text";
+            preview = Truncate(message.Content, 120);
+        }
+
+        var lastMessage = new
+        {
+            id = message.Id,
+            kind,
+            preview,
+            sender_username = sender.Username,
+            sender_display_name = string.IsNullOrEmpty(sender.DisplayName) ? sender.Username : sender.DisplayName,
+            created_at = message.Timestamp,
+        };
+
+        foreach (var member in members)
+        {
+            var threshold = member.LastReadMessageId ?? 0;
+            var unread = recent.Count(m => m.Id > threshold && m.SenderId != member.UserId);
+            var frame = new
+            {
+                type = "room_activity",
+                room_slug = room.Slug,
+                last_message = lastMessage,
+                unread_count = unread,
+            };
+            var json = JsonSerializer.Serialize(frame, JsonOpts);
+            await _userConnections.SendToUserAsync(member.UserId, json, ct);
+        }
     }
 
     private static string SerializeMessageError(string code, string? clientMessageId) =>

@@ -34,6 +34,15 @@ public class PasswordResetOptions
     public int MaxRequestsPerEmailPerDay { get; set; } = 5;
 }
 
+// Step 3 review: room capacity + per-user rate limits for join/discover/mark-read.
+public class RoomsOptions
+{
+    public int MaxMembersPerRoom { get; set; } = 200;
+    public RateLimitPolicy Join { get; set; } = new() { PermitLimit = 10, WindowSeconds = 60 };
+    public RateLimitPolicy Discover { get; set; } = new() { PermitLimit = 30, WindowSeconds = 60 };
+    public RateLimitPolicy MarkRead { get; set; } = new() { PermitLimit = 120, WindowSeconds = 60 };
+}
+
 public class RateLimitPolicy
 {
     public int PermitLimit { get; set; } = 10;

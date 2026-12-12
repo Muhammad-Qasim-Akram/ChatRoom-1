@@ -5,6 +5,7 @@ using ChatRoom.Api.Files;
 using ChatRoom.Api.Realtime;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using System.Security.Cryptography;
 
 namespace ChatRoom.Api.Services;
@@ -147,13 +148,40 @@ public class RoomsService : IRoomsService
     private readonly IUserConnectionManager _userConnections;
     private readonly IPrivacyPolicy _privacy;
     private readonly IRoomConnectionManager _roomConnections;
-    public RoomsService(AppDbContext db, IRoomAccessService access, IUserConnectionManager userConnections, IPrivacyPolicy privacy, IRoomConnectionManager roomConnections)
+    private readonly RoomsOptions _roomsOptions;
+    public RoomsService(AppDbContext db, IRoomAccessService access, IUserConnectionManager userConnections, IPrivacyPolicy privacy, IRoomConnectionManager roomConnections, IOptions<RoomsOptions> roomsOptions)
     {
         _db = db;
         _access = access;
         _userConnections = userConnections;
         _privacy = privacy;
         _roomConnections = roomConnections;
+        _roomsOptions = roomsOptions.Value;
+    }
+
+    // Step 3 review: hard cap on members per room (Rooms:MaxMembersPerRoom).
+    private void ThrowIfRoomFull(int resultingMemberCount)
+    {
+        if (resultingMemberCount > _roomsOptions.MaxMembersPerRoom)
+            throw new ApiErrorException(StatusCodes.Status409Conflict, "room_full");
+    }
+
+    // Step 3 review: a member is hidden from non-member viewers when they are
+    // non-discoverable and not a contact (share a direct room) of the viewer.
+    // Co-members always see everyone. member_count totals are unaffected.
+    private async Task<List<RoomMember>> FilterVisibleMembersAsync(List<RoomMember> members, long viewerId, CancellationToken ct)
+    {
+        var viewerIsMember = members.Any(m => m.UserId == viewerId);
+        if (viewerIsMember) return members;
+
+        var visible = new List<RoomMember>();
+        foreach (var m in members)
+        {
+            var discoverable = m.User.Settings?.Discoverable ?? true;
+            if (discoverable || await _privacy.AreContactsAsync(viewerId, m.UserId, ct))
+                visible.Add(m);
+        }
+        return visible;
     }
 
     // Step 3 helpers -----------------------------------------------------
@@ -233,6 +261,7 @@ public class RoomsService : IRoomsService
         var json = System.Text.Json.JsonSerializer.Serialize(frame, new System.Text.Json.JsonSerializerOptions
         {
             PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.SnakeCaseLower,
+            Converters = { new UtcDateTimeJsonConverter() },
         });
         await _roomConnections.BroadcastAsync($"chat_{slug}", json, ct);
     }
@@ -302,6 +331,9 @@ public class RoomsService : IRoomsService
             else
                 skipped++;
         }
+
+        // Step 3 review: capacity cap (creator + accepted members).
+        ThrowIfRoomFull(1 + added.Count);
 
         // If no members could be added and no name provided, fail
         if (added.Count == 0 && string.IsNullOrWhiteSpace(req.Name))
@@ -385,6 +417,8 @@ public class RoomsService : IRoomsService
         if (existing is not null)
             return await GetDtoByIdAsync(userId, existing.Id, ct);
 
+        ThrowIfRoomFull(2);
+
         var slug = $"direct-{min}-{max}";
         var now = DateTime.UtcNow;
         var room = new Room
@@ -430,20 +464,23 @@ public class RoomsService : IRoomsService
 
         var dto = await GetDtoByIdAsync(userId, room.Id, ct);
         
-        // Get members for the room (explicit join rows).
-        var members = await _db.Rooms.AsNoTracking()
-            .Where(r => r.Id == room.Id)
-            .SelectMany(r => r.RoomMembers)
+        // Get members for the room (explicit join rows). Same visibility rule as
+        // the members endpoint: non-members don't see non-discoverable non-contacts.
+        var memberRows = await _db.RoomMembers.AsNoTracking()
+            .Include(m => m.User).ThenInclude(u => u.Profile)
+            .Include(m => m.User).ThenInclude(u => u.Settings)
+            .Where(m => m.RoomId == room.Id)
             .OrderBy(m => m.JoinedAt)
             .ThenBy(m => m.User.Username)
-            .Select(m => new UserSearchResultDto
-            {
-                Id = m.User.Id,
-                Username = m.User.Username,
-                DisplayName = m.User.DisplayName != "" ? m.User.DisplayName : m.User.Username,
-                AvatarUrl = m.User.Profile != null ? m.User.Profile.AvatarUrl : "",
-            })
             .ToListAsync(ct);
+        memberRows = await FilterVisibleMembersAsync(memberRows, userId, ct);
+        var members = memberRows.Select(m => new UserSearchResultDto
+        {
+            Id = m.User.Id,
+            Username = m.User.Username,
+            DisplayName = string.IsNullOrEmpty(m.User.DisplayName) ? m.User.Username : m.User.DisplayName,
+            AvatarUrl = m.User.Profile?.AvatarUrl ?? "",
+        }).ToList();
 
         return new RoomDetailDto
         {
@@ -478,6 +515,9 @@ public class RoomsService : IRoomsService
             .AnyAsync(r => r.Id == room.Id && r.RoomMembers.Any(u => u.UserId == userId), ct);
         if (!alreadyMember)
         {
+            var currentCount = await _db.RoomMembers.AsNoTracking().CountAsync(m => m.RoomId == room.Id, ct);
+            ThrowIfRoomFull(currentCount + 1);
+
             _db.RoomMembers.Add(new RoomMember
             {
                 RoomId = room.Id,
@@ -512,26 +552,34 @@ public class RoomsService : IRoomsService
                 .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             var candidates = await _db.Users.Where(u => names.Contains(u.Username)).ToListAsync(ct);
 
-            var added = new List<User>();
             var now = DateTime.UtcNow;
+            var pending = new List<User>();
             foreach (var u in candidates)
             {
-                if (await _privacy.CanAddToGroupAsync(userId, u.Id, ct))
+                if (await _privacy.CanAddToGroupAsync(userId, u.Id, ct)
+                    && !room.RoomMembers.Any(m => m.UserId == u.Id)
+                    && !pending.Any(p => p.Id == u.Id))
                 {
-                    if (!room.RoomMembers.Any(m => m.UserId == u.Id))
-                    {
-                        var member = new RoomMember
-                        {
-                            User = u,
-                            Role = RoomRoles.Member,
-                            JoinedAt = now,
-                            LastReadMessageId = room.LastMessageId,
-                        };
-                        room.RoomMembers.Add(member);
-                        added.Add(u);
-                    }
+                    pending.Add(u);
                 }
                 // Silently skip users who don't allow being added to groups
+            }
+
+            // Step 3 review: reject the whole add if it would exceed the room cap.
+            ThrowIfRoomFull(room.RoomMembers.Count + pending.Count);
+
+            var added = new List<User>();
+            foreach (var u in pending)
+            {
+                var member = new RoomMember
+                {
+                    User = u,
+                    Role = RoomRoles.Member,
+                    JoinedAt = now,
+                    LastReadMessageId = room.LastMessageId,
+                };
+                room.RoomMembers.Add(member);
+                added.Add(u);
             }
             await _db.SaveChangesAsync(ct);
 
@@ -792,9 +840,124 @@ public class RoomsService : IRoomsService
         var hasMore = rooms.Count > limit;
         var page = hasMore ? rooms.Take(limit).ToList() : rooms;
 
+        // Batched loads: a CONSTANT number of queries regardless of page size
+        // (rooms above + members + last messages + their attachments + unread rows).
         var items = new List<RoomListItemDto>();
-        foreach (var room in page)
-            items.Add(await BuildListItemAsync(userId, room, ct));
+        if (page.Count > 0)
+        {
+            var roomIds = page.Select(r => r.Id).ToList();
+
+            var allMembers = await _db.RoomMembers.AsNoTracking()
+                .Include(m => m.User).ThenInclude(u => u.Profile)
+                .Include(m => m.User).ThenInclude(u => u.Settings)
+                .Where(m => roomIds.Contains(m.RoomId))
+                .OrderBy(m => m.JoinedAt)
+                .ThenBy(m => m.User.Username)
+                .ToListAsync(ct);
+            var membersByRoom = allMembers
+                .GroupBy(m => m.RoomId)
+                .ToDictionary(g => g.Key, g => g.ToList());
+
+            var lastIds = page.Where(r => r.LastMessageId is not null)
+                .Select(r => r.LastMessageId!.Value).ToList();
+            var lastMessages = await _db.Messages.AsNoTracking()
+                .Include(m => m.Sender)
+                .Where(m => lastIds.Contains(m.Id))
+                .ToListAsync(ct);
+            var lastById = lastMessages.ToDictionary(m => m.Id);
+
+            var attachments = await _db.MessageAttachments.AsNoTracking()
+                .Include(a => a.File)
+                .Where(a => lastIds.Contains(a.MessageId))
+                .ToListAsync(ct);
+            var attachmentsByMessage = attachments
+                .GroupBy(a => a.MessageId)
+                .ToDictionary(g => g.Key, g => g.ToList());
+
+            // One unread scan across the page: only messages after the smallest
+            // read pointer can be unread for anyone; exact counts are finished in memory.
+            var thresholds = page.Select(r =>
+                (membersByRoom.TryGetValue(r.Id, out var ms)
+                    ? ms.FirstOrDefault(m => m.UserId == userId)?.LastReadMessageId ?? 0
+                    : 0)).ToList();
+            var minThreshold = thresholds.Count > 0 ? thresholds.Min() : 0;
+            var unreadRows = await _db.Messages.AsNoTracking()
+                .Where(m => roomIds.Contains(m.RoomId) && m.Id > minThreshold && m.SenderId != userId)
+                .Select(m => new { m.RoomId, m.Id, m.SenderId })
+                .ToListAsync(ct);
+
+            foreach (var room in page)
+            {
+                var members = membersByRoom.TryGetValue(room.Id, out var ms)
+                    ? ms : new List<RoomMember>();
+                var viewerMember = members.FirstOrDefault(m => m.UserId == userId);
+                var isDirect = room.RoomType == RoomTypes.Direct;
+
+                PeerDto? peer = null;
+                var name = room.Name;
+                if (isDirect)
+                {
+                    var peerMember = members.FirstOrDefault(m => m.UserId != userId);
+                    if (peerMember is not null)
+                    {
+                        var showOnline = peerMember.User.Settings?.ShowOnline ?? true;
+                        peer = new PeerDto
+                        {
+                            Username = peerMember.User.Username,
+                            DisplayName = string.IsNullOrEmpty(peerMember.User.DisplayName) ? peerMember.User.Username : peerMember.User.DisplayName,
+                            AvatarUrl = peerMember.User.Profile?.AvatarUrl ?? "",
+                            IsOnline = showOnline ? (peerMember.User.Profile?.IsOnline ?? false) : null,
+                        };
+                        name = peer.Username;
+                    }
+                }
+
+                LastMessagePreviewDto? lastMessage = null;
+                if (room.LastMessageId is not null
+                    && lastById.TryGetValue(room.LastMessageId.Value, out var lastMsg))
+                {
+                    var atts = attachmentsByMessage.TryGetValue(lastMsg.Id, out var list)
+                        ? list : new List<MessageAttachment>();
+                    lastMessage = BuildPreviewFrom(lastMsg, atts);
+                }
+
+                var threshold = viewerMember?.LastReadMessageId ?? 0;
+                var previews = new List<MemberPreviewDto>();
+                if (!isDirect)
+                {
+                    // Viewer is a member of every room in this list, so all
+                    // co-members are visible (see FilterVisibleMembersAsync).
+                    var selected = members.Where(m => m.UserId != userId).Take(3).ToList();
+                    if (selected.Count == 0) selected = members.Take(3).ToList();
+                    previews = selected.Select(m => new MemberPreviewDto
+                    {
+                        Username = m.User.Username,
+                        DisplayName = string.IsNullOrEmpty(m.User.DisplayName) ? m.User.Username : m.User.DisplayName,
+                        AvatarUrl = m.User.Profile?.AvatarUrl ?? "",
+                    }).ToList();
+                }
+
+                items.Add(new RoomListItemDto
+                {
+                    Id = room.Id,
+                    Name = name,
+                    Slug = room.Slug,
+                    Type = room.RoomType,
+                    Description = room.Description,
+                    Tags = ParseTags(room.Tags),
+                    CreatedAt = room.CreatedAt,
+                    MemberCount = members.Count,
+                    Role = viewerMember?.Role ?? RoomRoles.Member,
+                    LastMessage = lastMessage,
+                    LastMessageAt = room.LastMessageAt,
+                    UnreadCount = viewerMember is null
+                        ? 0
+                        : unreadRows.Count(r => r.RoomId == room.Id && r.Id > threshold),
+                    Peer = peer,
+                    MemberPreviews = previews,
+                });
+            }
+        }
 
         return new RoomListResponseDto
         {
@@ -868,6 +1031,9 @@ public class RoomsService : IRoomsService
             .AnyAsync(m => m.RoomId == room.Id && m.UserId == userId, ct);
         if (!isMember)
         {
+            var currentCount = await _db.RoomMembers.AsNoTracking().CountAsync(m => m.RoomId == room.Id, ct);
+            ThrowIfRoomFull(currentCount + 1);
+
             _db.RoomMembers.Add(new RoomMember
             {
                 RoomId = room.Id,
@@ -912,16 +1078,26 @@ public class RoomsService : IRoomsService
 
         var unread = await CountUnreadAsync(room.Id, userId, member.LastReadMessageId, ct);
 
-        var username = await _db.Users.AsNoTracking()
-            .Where(u => u.Id == userId).Select(u => u.Username).FirstOrDefaultAsync(ct);
-        await BroadcastToRoomAsync(room.Slug, new
+        // Step 3 review: only broadcast when the READER allows read receipts.
+        // The read pointer/unread result above are unaffected either way.
+        var sendReceipts = (await _db.UserSettings.AsNoTracking()
+            .Where(s => s.UserId == userId)
+            .Select(s => (bool?)s.ReadReceipts)
+            .FirstOrDefaultAsync(ct)) ?? true;
+
+        if (sendReceipts)
         {
-            type = "messages_read",
-            room_slug = room.Slug,
-            username,
-            up_to_message_id = member.LastReadMessageId ?? 0,
-            unread_count = unread,
-        }, ct);
+            var username = await _db.Users.AsNoTracking()
+                .Where(u => u.Id == userId).Select(u => u.Username).FirstOrDefaultAsync(ct);
+            await BroadcastToRoomAsync(room.Slug, new
+            {
+                type = "messages_read",
+                room_slug = room.Slug,
+                username,
+                up_to_message_id = member.LastReadMessageId ?? 0,
+                unread_count = unread,
+            }, ct);
+        }
 
         return new MarkReadResponseDto { UnreadCount = unread };
     }
@@ -995,6 +1171,10 @@ public class RoomsService : IRoomsService
             .Where(m => m.RoomId == room.Id)
             .ToListAsync(ct);
 
+        // Step 3 review: hide non-discoverable non-contacts from non-members
+        // (public rooms are viewable by non-members).
+        members = await FilterVisibleMembersAsync(members, userId, ct);
+
         var ordered = members
             .OrderBy(m => m.Role == RoomRoles.Owner ? 0 : 1)
             .ThenBy(m => m.JoinedAt)
@@ -1051,6 +1231,11 @@ public class RoomsService : IRoomsService
             .Where(a => a.MessageId == message.Id)
             .ToListAsync(ct);
 
+        return BuildPreviewFrom(message, attachments);
+    }
+
+    private static LastMessagePreviewDto BuildPreviewFrom(Message message, List<MessageAttachment> attachments)
+    {
         string kind;
         string preview;
         if (message.MessageType == "call_log")
@@ -1091,10 +1276,15 @@ public class RoomsService : IRoomsService
     {
         var members = await _db.RoomMembers.AsNoTracking()
             .Include(m => m.User).ThenInclude(u => u.Profile)
+            .Include(m => m.User).ThenInclude(u => u.Settings)
             .Where(m => m.RoomId == roomId)
             .OrderBy(m => m.JoinedAt)
             .ThenBy(m => m.User.Username)
             .ToListAsync(ct);
+
+        // Step 3 review: non-members (e.g. discover) don't see non-discoverable
+        // non-contact members.
+        members = await FilterVisibleMembersAsync(members, userId, ct);
 
         var selected = members.Where(m => m.UserId != userId).Take(3).ToList();
         if (selected.Count == 0)
