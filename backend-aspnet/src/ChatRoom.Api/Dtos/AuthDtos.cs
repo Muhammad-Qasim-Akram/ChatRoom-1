@@ -85,6 +85,13 @@ public class ChangePasswordRequest
     [MinLength(8)]
     [MaxLength(128)]
     public string NewPassword { get; set; } = "";
+
+    /// <summary>
+    /// Optional client ID of the current session's WebSocket connection.
+    /// If provided, that connection stays open; all other sessions are logged out.
+    /// If not provided, all sessions including current are logged out (secure fallback).
+    /// </summary>
+    public string? ClientId { get; set; }
 }
 
 public class LogoutAllRequest

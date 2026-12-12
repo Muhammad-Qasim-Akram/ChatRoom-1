@@ -53,7 +53,7 @@ public class ExceptionHandlingMiddleware
             if (ex.StatusCode == StatusCodes.Status429TooManyRequests && ex.RetryAfterSeconds.HasValue)
             {
                 context.Response.Headers["Retry-After"] = ex.RetryAfterSeconds.Value.ToString();
-                await context.Response.WriteAsJsonAsync(new { error = ex.Error, retryAfterSeconds = ex.RetryAfterSeconds.Value });
+                await context.Response.WriteAsJsonAsync(new { error = ex.Error, retry_after_seconds = ex.RetryAfterSeconds.Value });
             }
             else
             {

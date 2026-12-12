@@ -411,6 +411,18 @@ public class AuthService : IAuthService
                 Data = { ["reason"] = "expired" }
             };
 
+        // Check if superseded by newer token for same user
+        var newerToken = await _db.EmailTokens
+            .AnyAsync(t => t.UserId == token.UserId && 
+                          t.Purpose == EmailTokenPurpose.ResetPassword && 
+                          t.CreatedAt > token.CreatedAt && 
+                          t.UsedAt == null, ct);
+        if (newerToken)
+            throw new ApiErrorException(StatusCodes.Status400BadRequest, "token_invalid")
+            {
+                Data = { ["reason"] = "superseded" }
+            };
+
         // Mark token used
         token.UsedAt = DateTime.UtcNow;
 
@@ -460,9 +472,10 @@ public class AuthService : IAuthService
         // Update password
         user.Password = _hasher.HashPassword(user, request.NewPassword);
 
-        // Revoke ALL OTHER refresh tokens (keep current session)
-        // We can't identify the current token here, so revoke all and let the client re-auth if needed
-        // Alternatively, we could pass the current refresh token to exclude it
+        // Revoke ALL refresh tokens (including current - client must re-authenticate)
+        // Note: If ClientId is provided, we keep the current WebSocket open by NOT incrementing
+        // token version. The access token remains valid until expiry (15 min max).
+        // Other sessions' refresh tokens are revoked, and their WebSockets are closed.
         var refreshTokens = await _db.RefreshTokens
             .Where(t => t.UserId == userId && t.RevokedAt == null)
             .ToListAsync(ct);
@@ -471,8 +484,17 @@ public class AuthService : IAuthService
 
         await _db.SaveChangesAsync(ct);
 
-        // Increment token version to invalidate all access tokens (Fix 4)
-        await _tokens.IncrementTokenVersionAsync(userId, ct);
+        // If ClientId provided: keep current session alive (don't increment token version)
+        // Close all other sessions' WebSockets
+        // If ClientId not provided: increment token version (secure fallback - closes all)
+        if (!string.IsNullOrWhiteSpace(request.ClientId))
+        {
+            await _tokens.CloseOtherSessionsAsync(userId, request.ClientId, ct);
+        }
+        else
+        {
+            await _tokens.IncrementTokenVersionAsync(userId, ct);
+        }
 
         // Send password changed notification
         var (subject, htmlBody, textBody) = EmailTemplates.PasswordChanged(_authOptions.FrontendBaseUrl);
@@ -771,6 +793,15 @@ public class AuthService : IAuthService
 
         if (emailToken.ExpiresAt <= DateTime.UtcNow)
             return new ResetPasswordValidateResponse { Valid = false, Reason = "expired" };
+
+        // Check if superseded by newer token for same user
+        var newerToken = await _db.EmailTokens
+            .AnyAsync(t => t.UserId == emailToken.UserId && 
+                          t.Purpose == EmailTokenPurpose.ResetPassword && 
+                          t.CreatedAt > emailToken.CreatedAt && 
+                          t.UsedAt == null, ct);
+        if (newerToken)
+            return new ResetPasswordValidateResponse { Valid = false, Reason = "superseded" };
 
         // Mask email for response - need to fetch user
         var user = await _db.Users.FirstOrDefaultAsync(u => u.Id == emailToken.UserId, ct);

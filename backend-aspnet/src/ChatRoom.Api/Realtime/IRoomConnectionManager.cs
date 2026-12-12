@@ -14,6 +14,7 @@ public interface IRoomConnectionManager
     Task RemoveAsync(string group, RoomConnection connection, CancellationToken ct);
     Task BroadcastAsync(string group, string json, CancellationToken ct);
     Task CloseAllForUserAsync(long userId, CancellationToken ct);
+    Task CloseAllForUserExceptAsync(long userId, string? exceptClientId, CancellationToken ct);
 }
 
 // A single WebSocket plus a per-connection send lock.
@@ -118,6 +119,25 @@ public class WebSocketRoomConnectionManager : IRoomConnectionManager
             }
             connections.Clear();
             _userConnections.TryRemove(userId, out _);
+        }
+    }
+
+    public async Task CloseAllForUserExceptAsync(long userId, string? exceptClientId, CancellationToken ct)
+    {
+        if (_userConnections.TryGetValue(userId, out var connections))
+        {
+            foreach (var connection in connections.Keys.Where(c => c.ClientId != exceptClientId))
+            {
+                try
+                {
+                    if (connection.Socket.State == WebSocketState.Open)
+                        await connection.Socket.CloseAsync(WebSocketCloseStatus.PolicyViolation, "Token revoked", CancellationToken.None);
+                    else if (connection.Socket.State == WebSocketState.CloseReceived)
+                        await connection.Socket.CloseOutputAsync(WebSocketCloseStatus.PolicyViolation, "Token revoked", CancellationToken.None);
+                }
+                catch { }
+                connections.TryRemove(connection, out _);
+            }
         }
     }
 }

@@ -19,6 +19,7 @@ public interface ITokenService
     Task<TokenResponse> RotateAsync(string refreshToken, string? clientIp, string? userAgent, CancellationToken ct);
     Task RevokeAsync(string refreshToken, CancellationToken ct);
     Task IncrementTokenVersionAsync(long userId, CancellationToken ct);
+    Task CloseOtherSessionsAsync(long userId, string? exceptClientId, CancellationToken ct);
 }
 
 // Issues JWT access tokens and manages refresh tokens (store/rotate/revoke).
@@ -136,6 +137,14 @@ public class TokenService : ITokenService
         // Close all WebSocket connections for this user (Fix 4)
         await _userConnections.CloseAllForUserAsync(userId, ct);
         await _roomConnections.CloseAllForUserAsync(userId, ct);
+    }
+
+    public async Task CloseOtherSessionsAsync(long userId, string? exceptClientId, CancellationToken ct)
+    {
+        // Close WebSocket connections for all sessions except the current one
+        // Used by change-password to keep current session alive while logging out others
+        await _userConnections.CloseAllForUserExceptAsync(userId, exceptClientId, ct);
+        await _roomConnections.CloseAllForUserExceptAsync(userId, exceptClientId, ct);
     }
 
     private (string raw, RefreshToken entity) CreateRefreshEntity(User user, Guid familyId, string? clientIp, string? userAgent)
